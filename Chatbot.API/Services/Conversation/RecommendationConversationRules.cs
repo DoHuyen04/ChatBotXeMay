@@ -109,6 +109,12 @@ namespace Chatbot.API.Services.Conversation
             bool hasConstraintSignal =
                 !string.IsNullOrWhiteSpace(parsedIntent.Brand) ||
                 !string.IsNullOrWhiteSpace(parsedIntent.Category) ||
+                !string.IsNullOrWhiteSpace(parsedIntent.ComparisonFeature) ||
+                text.Contains("honda") ||
+                text.Contains("yamaha") ||
+                text.Contains("suzuki") ||
+                text.Contains("sym") ||
+                text.Contains("piaggio") ||
                 parsedIntent.WantsLargeStorage ||
                 parsedIntent.WantsFuelSaving ||
                 parsedIntent.WantsEasyControl ||
@@ -116,6 +122,14 @@ namespace Chatbot.API.Services.Conversation
                 parsedIntent.ExcludedBrands.Any() ||
                 parsedIntent.ExcludedCategories.Any() ||
                 parsedIntent.RequestedStyles.Any();
+
+            bool hasAlternativeSignal =
+                text.Contains("khác") ||
+                text.Contains("khac") ||
+                text.Contains("loại khác") ||
+                text.Contains("loai khac") ||
+                text.Contains("mẫu khác") ||
+                text.Contains("mau khac");
 
             bool hasReferenceSignal =
                 text.Contains("còn ") || text.Contains("con ") ||
@@ -140,13 +154,23 @@ namespace Chatbot.API.Services.Conversation
             bool looksLikeFreshStandaloneRecommendation =
                 text.StartsWith("tư vấn ") ||
                 text.StartsWith("tu van ") ||
+                text.StartsWith("gợi ý ") ||
+                text.StartsWith("goi y ") ||
+                text.StartsWith("mua xe ") ||
+                text.StartsWith("xe ") ||
                 text.StartsWith("mình muốn ") ||
                 text.StartsWith("minh muon ") ||
                 text.StartsWith("mình cần ") ||
                 text.StartsWith("minh can ");
 
-            if (looksLikeFreshStandaloneRecommendation && !string.IsNullOrWhiteSpace(parsedIntent.Target))
+            if (looksLikeFreshStandaloneRecommendation && !parsedIntent.IsFollowUp)
                 return false;
+
+            if (hasAlternativeSignal)
+                return true;
+
+            if (hasBudgetSignal && HasActiveRecommendationContext(profile) && !looksLikeFreshStandaloneRecommendation)
+                return true;
 
             if (hasFeatureRefinementSignal && !hasExplicitCompareWords)
                 return true;
@@ -161,8 +185,38 @@ namespace Chatbot.API.Services.Conversation
             ParsedIntent parsedIntent,
             CustomerPreferenceProfile? profile)
         {
+            if (parsedIntent != null &&
+                HasActiveRecommendationContext(profile) &&
+                (parsedIntent.IsFollowUp ||
+                 string.Equals(parsedIntent.IntentType, "followup", StringComparison.OrdinalIgnoreCase)) &&
+                (!string.IsNullOrWhiteSpace(parsedIntent.ComparisonFeature) ||
+                 LooksLikeRecommendationChoiceQuestion(message)))
+            {
+                return true;
+            }
+
             return LooksLikeExpandFromCurrentGoal(message, parsedIntent, profile)
                 || LooksLikeRefineWithinCurrentRecommendation(message, parsedIntent, profile);
+        }
+
+        public static bool HasHardRefinementSignal(string message, ParsedIntent parsedIntent)
+        {
+            if (parsedIntent == null)
+                return false;
+
+            var text = (message ?? string.Empty).Trim().ToLowerInvariant();
+
+            return HasFeatureRefinementSignal(text, parsedIntent) ||
+                   !string.IsNullOrWhiteSpace(parsedIntent.Brand) ||
+                   !string.IsNullOrWhiteSpace(parsedIntent.Category) ||
+                   parsedIntent.PriceMin.HasValue ||
+                   parsedIntent.PriceMax.HasValue ||
+                   parsedIntent.TargetPrice.HasValue ||
+                   parsedIntent.ExcludedBrands.Any() ||
+                   parsedIntent.ExcludedCategories.Any() ||
+                   parsedIntent.RequestedStyles.Any() ||
+                   text.Contains("khác") ||
+                   text.Contains("khac");
         }
 
         public static bool LooksLikeFreshRecommendationRestart(
@@ -240,6 +294,27 @@ namespace Chatbot.API.Services.Conversation
                    text.Contains("khac nhau") ||
                    text.Contains("cái nào hơn") ||
                    text.Contains("cai nao hon");
+        }
+
+        private static bool LooksLikeRecommendationChoiceQuestion(string? message)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+                return false;
+
+            var text = message.Trim().ToLowerInvariant();
+
+            return text.Contains("mẫu nào") ||
+                   text.Contains("mau nao") ||
+                   text.Contains("xe nào") ||
+                   text.Contains("xe nao") ||
+                   text.Contains("con nào") ||
+                   text.Contains("con nao") ||
+                   text.Contains("ổn hơn") ||
+                   text.Contains("on hon") ||
+                   text.Contains("hợp hơn") ||
+                   text.Contains("hop hon") ||
+                   text.Contains("đẹp hơn") ||
+                   text.Contains("dep hon");
         }
         public static bool LooksLikeAlternativeRequestAfterRejection(
     string normalizedMessage,

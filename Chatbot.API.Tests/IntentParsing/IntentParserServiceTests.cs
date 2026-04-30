@@ -51,4 +51,37 @@ public class IntentParserServiceTests
         intent.ExcludedBrands.Should().Contain("Honda");
         intent.Brand.Should().BeNull();
     }
+
+    [Theory]
+    [InlineData("co xe nao khac honda khong", "Honda")]
+    [InlineData("co xe nao khac yamaha khong", "Yamaha")]
+    [InlineData("co mau nao khac suzuki khong", "Suzuki")]
+    [InlineData("co con nao khac sym khong", "SYM")]
+    [InlineData("co lua chon nao khac piaggio khong", "Piaggio")]
+    public async Task ParseAsync_ShouldTreatAlternativeBrandQuestionAsExclusion(
+        string message,
+        string excludedBrand)
+    {
+        var intent = await _parser.ParseAsync(message);
+
+        intent.Brand.Should().BeNull();
+        intent.ExcludedBrands.Should().Contain(excludedBrand);
+    }
+
+    [Theory]
+    [InlineData("tu van xe khac khong phai honda", "Honda")]
+    [InlineData("tu van xe khac khong phai yamaha", "Yamaha")]
+    [InlineData("goi y mau khac khong phai suzuki", "Suzuki")]
+    [InlineData("chon con khac khong phai sym", "SYM")]
+    [InlineData("tim xe khac khong phai piaggio", "Piaggio")]
+    public async Task ParseAsync_ShouldTreatAlternativeRecommendationWithNegatedBrandAsExclusion(
+        string message,
+        string excludedBrand)
+    {
+        var intent = await _parser.ParseAsync(message);
+
+        intent.Brand.Should().BeNull();
+        intent.ExcludedBrands.Should().Contain(excludedBrand);
+        intent.IntentType.Should().Be("recommend");
+    }
 }

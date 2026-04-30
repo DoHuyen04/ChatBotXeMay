@@ -203,7 +203,10 @@ namespace Chatbot.API.Services
 
             bool looksStandaloneFresh =
                 text.StartsWith("tu van") ||
+                text.StartsWith("goi y") ||
+                text.StartsWith("chon ") ||
                 text.StartsWith("xe ") ||
+                text.StartsWith("mau ") ||
                 text.StartsWith("cho minh ") ||
                 text.StartsWith("minh can ") ||
                 text.StartsWith("toi muon ") ||
@@ -464,6 +467,15 @@ namespace Chatbot.API.Services
                 return;
             }
 
+            if (result.HasFreshConsultationSignal)
+            {
+                result.IntentType = "recommend";
+                result.IsOpenRecommendation = true;
+                result.IsFollowUp = false;
+                result.HasDeterministicProductIntent = false;
+                return;
+            }
+
             if (result.HasExpandRecommendationSignal)
             {
                 result.IntentType = "refine";
@@ -503,14 +515,6 @@ namespace Chatbot.API.Services
             if (result.IsDirectProductLookup)
             {
                 result.IntentType = "product_lookup";
-                return;
-            }
-
-            if (result.HasFreshConsultationSignal)
-            {
-                result.IntentType = "recommend";
-                result.IsOpenRecommendation = true;
-                result.HasDeterministicProductIntent = false;
                 return;
             }
 
@@ -965,9 +969,12 @@ namespace Chatbot.API.Services
             if (!likesXeGa && ContainsAny(text,
                 "khong thich xe ga",
                 "khong muon xe ga",
+                "khong xe ga",
+                "tru xe ga",
                 "ne xe ga",
                 "ghet xe ga",
                 "dung xe ga",
+                "dung goi y xe ga",
                 "bo xe ga",
                 "loai xe ga"))
             {
@@ -977,9 +984,12 @@ namespace Chatbot.API.Services
             if (!likesXeSo && ContainsAny(text,
                 "khong thich xe so",
                 "khong muon xe so",
+                "khong xe so",
+                "tru xe so",
                 "ne xe so",
                 "ghet xe so",
                 "dung xe so",
+                "dung goi y xe so",
                 "bo xe so",
                 "loai xe so"))
             {
@@ -989,11 +999,14 @@ namespace Chatbot.API.Services
             if (!likesConTay && ContainsAny(text,
                 "khong thich xe con",
                 "khong muon xe con",
+                "khong con tay",
+                "tru con tay",
                 "ne xe con",
                 "ghet xe con",
                 "khong thich con tay",
                 "dung xe con",
                 "dung con tay",
+                "dung goi y con tay",
                 "bo xe con",
                 "bo con tay",
                 "loai xe con",
@@ -1037,12 +1050,15 @@ namespace Chatbot.API.Services
 
         private static void ParseExcludedBrand(string text, ParsedIntent result)
         {
-            if (ContainsAny(text,
+            if (BrandInNegativeScope(text, "honda") || BrandInAlternativeScope(text, "honda") || ContainsAny(text,
                 "khong thich honda",
                 "khong muon honda",
+                "khong honda",
+                "tru honda",
                 "ne honda",
                 "ghet honda",
                 "dung honda",
+                "dung goi y honda",
                 "bo honda",
                 "bo honda di",
                 "khong lay honda",
@@ -1053,16 +1069,16 @@ namespace Chatbot.API.Services
                 result.ExcludedBrands.Add("Honda");
             }
 
-            if (ContainsAny(text, "khong thich yamaha", "khong muon yamaha", "ne yamaha", "ghet yamaha", "dung yamaha", "bo yamaha", "loai yamaha"))
+            if (BrandInNegativeScope(text, "yamaha") || BrandInAlternativeScope(text, "yamaha") || ContainsAny(text, "khong thich yamaha", "khong muon yamaha", "khong yamaha", "tru yamaha", "ne yamaha", "ghet yamaha", "dung yamaha", "dung goi y yamaha", "bo yamaha", "loai yamaha"))
                 result.ExcludedBrands.Add("Yamaha");
 
-            if (ContainsAny(text, "khong thich suzuki", "khong muon suzuki", "ne suzuki", "ghet suzuki", "dung suzuki", "bo suzuki", "loai suzuki"))
+            if (BrandInNegativeScope(text, "suzuki") || BrandInAlternativeScope(text, "suzuki") || ContainsAny(text, "khong thich suzuki", "khong muon suzuki", "khong suzuki", "tru suzuki", "ne suzuki", "ghet suzuki", "dung suzuki", "dung goi y suzuki", "bo suzuki", "loai suzuki"))
                 result.ExcludedBrands.Add("Suzuki");
 
-            if (ContainsAny(text, "khong thich sym", "khong muon sym", "ne sym", "ghet sym", "dung sym", "bo sym", "loai sym"))
+            if (BrandInNegativeScope(text, "sym") || BrandInAlternativeScope(text, "sym") || ContainsAny(text, "khong thich sym", "khong muon sym", "khong sym", "tru sym", "ne sym", "ghet sym", "dung sym", "dung goi y sym", "bo sym", "loai sym"))
                 result.ExcludedBrands.Add("SYM");
 
-            if (ContainsAny(text, "khong thich piaggio", "khong muon piaggio", "ne piaggio", "ghet piaggio", "dung piaggio", "bo piaggio", "loai piaggio"))
+            if (BrandInNegativeScope(text, "piaggio") || BrandInAlternativeScope(text, "piaggio") || ContainsAny(text, "khong thich piaggio", "khong muon piaggio", "khong piaggio", "tru piaggio", "ne piaggio", "ghet piaggio", "dung piaggio", "dung goi y piaggio", "bo piaggio", "loai piaggio"))
                 result.ExcludedBrands.Add("Piaggio");
         }
 
@@ -1078,6 +1094,20 @@ namespace Chatbot.API.Services
 
             if (HasExplicitMaleSignal(text))
                 targets.Add("nam");
+
+            if (targets.Contains("nữ") &&
+                targets.Contains("nam") &&
+                ContainsAny(text, "khong phai nu", "khong phai xe nu", "bot nu", "do nu"))
+            {
+                targets.RemoveAll(x => x == "nữ");
+            }
+
+            if (targets.Contains("nữ") &&
+                targets.Contains("nam") &&
+                ContainsAny(text, "khong phai nam", "khong phai xe nam", "bot nam", "do nam"))
+            {
+                targets.RemoveAll(x => x == "nam");
+            }
 
             if (targets.Any())
                 result.Target = string.Join(" ", targets.Distinct());
@@ -1633,6 +1663,32 @@ namespace Chatbot.API.Services
                 text,
                 $@"(?<!\p{{L}}|\p{{N}}){Regex.Escape(phrase)}(?!\p{{L}}|\p{{N}})",
                 RegexOptions.IgnoreCase);
+        }
+
+        private static bool BrandInNegativeScope(string text, string brand)
+        {
+            if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(brand))
+                return false;
+
+            return Regex.IsMatch(
+                text,
+                $@"\b(khong|tru|ne|dung|bo|loai)\b[^,.!?;]{{0,60}}\b{Regex.Escape(brand)}\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
+
+        private static bool BrandInAlternativeScope(string text, string brand)
+        {
+            if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(brand))
+                return false;
+
+            return Regex.IsMatch(
+                text,
+                $@"\b(co\s+)?(xe|mau|con|lua chon|phuong an)(\s+nao)?\s+khac\s+{Regex.Escape(brand)}\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+                || Regex.IsMatch(
+                    text,
+                    $@"\b(tu van|goi y|chon|tim)\s+(xe|mau|con)?\s*khac[^,.!?;]{{0,40}}\b{Regex.Escape(brand)}\b",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         }
 
         private static bool MatchesWholeText(string text, params string[] options)

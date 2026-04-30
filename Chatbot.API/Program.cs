@@ -90,6 +90,8 @@ builder.Services.AddOptions<ToolApiOptions>()
     .ValidateOnStart();
 builder.Services.Configure<TelegramSettings>(
     builder.Configuration.GetSection("Telegram"));
+builder.Services.Configure<TelegramVoiceOptions>(
+    builder.Configuration.GetSection("TelegramVoice"));
 builder.Services.AddOptions<RagApiOptions>()
     .Bind(builder.Configuration.GetSection("RagApi"))
     .ValidateDataAnnotations()
@@ -151,6 +153,10 @@ builder.Services.AddHttpClient<IWebBanXeMayToolClient, WebBanXeMayToolClient>(cl
     client.Timeout = TimeSpan.FromSeconds(15);
 });
 builder.Services.AddHttpClient<ITelegramService, TelegramService>();
+builder.Services.AddHttpClient<IVoiceTranscriptionService, OpenAIVoiceTranscriptionService>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(60);
+});
 builder.Services.AddHttpClient<IRagService, PythonRagService>((sp, client) =>
 {
     var options = sp.GetRequiredService<

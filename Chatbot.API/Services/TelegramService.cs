@@ -15,7 +15,8 @@ namespace Chatbot.API.Services
 
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
-            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+            PropertyNameCaseInsensitive = true
         };
 
         public TelegramService(HttpClient httpClient, IOptions<TelegramSettings> settings)
@@ -95,6 +96,55 @@ namespace Chatbot.API.Services
             await PostTelegramAsync(url, payload, "Telegram setWebhook error");
         }
 
+        public async Task<TelegramDownloadedFile> DownloadFileAsync(
+            string fileId,
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(fileId))
+            {
+                throw new ArgumentException("Telegram file_id is required.", nameof(fileId));
+            }
+
+            var getFileUrl = $"{_settings.BaseUrl}/bot{_settings.BotToken}/getFile?file_id={Uri.EscapeDataString(fileId.Trim())}";
+
+            using var fileResponse = await _httpClient.GetAsync(getFileUrl, cancellationToken);
+            var fileJson = await fileResponse.Content.ReadAsStringAsync(cancellationToken);
+
+            if (!fileResponse.IsSuccessStatusCode)
+            {
+                throw new Exception($"Telegram getFile error: {(int)fileResponse.StatusCode} - {fileJson}");
+            }
+
+            var parsed = JsonSerializer.Deserialize<TelegramGetFileResponse>(fileJson, JsonOptions);
+            var filePath = parsed?.Result?.FilePath;
+
+            if (parsed?.Ok != true || string.IsNullOrWhiteSpace(filePath))
+            {
+                throw new InvalidOperationException("Telegram getFile returned an empty file_path.");
+            }
+
+            var downloadUrl = $"{_settings.BaseUrl}/file/bot{_settings.BotToken}/{filePath}";
+            using var downloadResponse = await _httpClient.GetAsync(downloadUrl, cancellationToken);
+
+            if (!downloadResponse.IsSuccessStatusCode)
+            {
+                var errorBody = await downloadResponse.Content.ReadAsStringAsync(cancellationToken);
+                throw new Exception($"Telegram file download error: {(int)downloadResponse.StatusCode} - {errorBody}");
+            }
+
+            var content = await downloadResponse.Content.ReadAsByteArrayAsync(cancellationToken);
+            var fileName = Path.GetFileName(filePath);
+
+            return new TelegramDownloadedFile
+            {
+                FileId = fileId.Trim(),
+                FilePath = filePath,
+                FileName = string.IsNullOrWhiteSpace(fileName) ? "voice.ogg" : fileName,
+                ContentType = downloadResponse.Content.Headers.ContentType?.MediaType ?? GuessContentType(filePath),
+                Content = content
+            };
+        }
+
         public bool IsSupportedPublicUrl(string? url)
         {
             if (string.IsNullOrWhiteSpace(url))
@@ -143,6 +193,46 @@ namespace Chatbot.API.Services
                 throw new Exception($"{errorPrefix}: {(int)response.StatusCode} - {responseBody}");
             }
         }
+
+        private static string GuessContentType(string filePath)
+        {
+            var extension = Path.GetExtension(filePath).ToLowerInvariant();
+
+            return extension switch
+            {
+                ".oga" => "audio/ogg",
+                ".ogg" => "audio/ogg",
+                ".opus" => "audio/ogg",
+                ".mp3" => "audio/mpeg",
+                ".m4a" => "audio/mp4",
+                ".wav" => "audio/wav",
+                _ => "application/octet-stream"
+            };
+        }
+    }
+
+    internal class TelegramGetFileResponse
+    {
+        [JsonPropertyName("ok")]
+        public bool Ok { get; set; }
+
+        [JsonPropertyName("result")]
+        public TelegramFileResult? Result { get; set; }
+    }
+
+    internal class TelegramFileResult
+    {
+        [JsonPropertyName("file_id")]
+        public string? FileId { get; set; }
+
+        [JsonPropertyName("file_unique_id")]
+        public string? FileUniqueId { get; set; }
+
+        [JsonPropertyName("file_size")]
+        public long? FileSize { get; set; }
+
+        [JsonPropertyName("file_path")]
+        public string? FilePath { get; set; }
     }
 
     public class TelegramSendPhotoRequest

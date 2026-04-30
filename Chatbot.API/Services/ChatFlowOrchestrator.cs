@@ -505,14 +505,14 @@ namespace Chatbot.API.Services
                     context.ExistingProfile);
             }
 
-            if (LooksLikeHumanSupportOrAfterSalesRequest(context.NormalizedMessage))
+            if (HumanSupportHelper.LooksLikeHumanSupportOrAfterSalesRequest(context.NormalizedMessage))
             {
                 return new ChatResponse
                 {
                     Success = true,
                     UsedAI = false,
                     ConversationId = context.ConversationId,
-                    Reply = BuildHumanSupportReply(context.NormalizedMessage)
+                    Reply = HumanSupportHelper.BuildReply(context.NormalizedMessage, context.Request.Channel)
                 };
             }
             if (string.Equals(flowType, ChatFlowType.OutOfScope, StringComparison.OrdinalIgnoreCase))
@@ -2630,55 +2630,6 @@ turnContext.Reason,
             var text = NormalizeText(message);
             return text.Contains("de di") || text.Contains("de lai") || text.Contains("de chay") ||
                    text.Contains("chong chan") || text.Contains("yen thap");
-        }
-        private static bool LooksLikeHumanSupportOrAfterSalesRequest(string message)
-        {
-            var text = NormalizeText(message);
-
-            string[] keywords =
-            {
-        "bao hanh",
-        "loi xe",
-        "xe bi loi",
-        "hong xe",
-        "doi tra",
-        "hoan tien",
-        "khieu nai",
-        "giao hang",
-        "van chuyen",
-        "thanh toan",
-        "chuyen khoan",
-        "don hang",
-        "ma don",
-        "gap nhan vien",
-        "nhan vien tu van",
-        "admin",
-        "ho tro truc tiep"
-    };
-
-            return keywords.Any(k => text.Contains(k));
-        }
-
-        private static string BuildHumanSupportReply(string message)
-        {
-            var text = NormalizeText(message);
-
-            if (text.Contains("bao hanh") || text.Contains("loi xe") || text.Contains("xe bi loi") || text.Contains("hong xe"))
-            {
-                return "Rất tiếc vì xe của bạn đang gặp vấn đề. Với trường hợp bảo hành hoặc lỗi xe, nhân viên cần kiểm tra tình trạng xe, thời gian mua và chính sách áp dụng. Bạn có thể bấm **Gặp nhân viên** để được hỗ trợ trực tiếp nhé.";
-            }
-
-            if (text.Contains("don hang") || text.Contains("ma don") || text.Contains("giao hang") || text.Contains("van chuyen"))
-            {
-                return "Để kiểm tra thông tin đơn hàng hoặc giao hàng, bạn cần đăng nhập để hệ thống bảo vệ thông tin cá nhân. Sau đó bạn có thể bấm **Gặp nhân viên** để được hỗ trợ chi tiết nhé.";
-            }
-
-            if (text.Contains("thanh toan") || text.Contains("chuyen khoan") || text.Contains("hoan tien"))
-            {
-                return "Với vấn đề thanh toán hoặc hoàn tiền, nhân viên cần kiểm tra giao dịch cụ thể. Bạn có thể bấm **Gặp nhân viên** để được hỗ trợ an toàn và chính xác hơn nhé.";
-            }
-
-            return "Vấn đề này có thể cần nhân viên kiểm tra trực tiếp. Bạn có thể bấm **Gặp nhân viên** để được hỗ trợ chi tiết hơn nhé.";
         }
     }
 }

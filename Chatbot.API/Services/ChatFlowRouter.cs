@@ -28,6 +28,16 @@ namespace Chatbot.API.Services
 
             var text = normalizedMessage.Trim().ToLowerInvariant();
 
+            if (FlowIntentHeuristics.IsStaticKnowledgeQuestion(normalizedMessage))
+            {
+                result.FlowType = ChatFlowType.Unknown;
+                result.ShouldUseDeterministicFlow = false;
+                result.ShouldUseRag = true;
+                result.ShouldUseAiFallback = true;
+                result.Reason = "Static knowledge question detected";
+                return result;
+            }
+
             if (intent.IsGreeting)
             {
                 result.FlowType = ChatFlowType.Greeting;
@@ -79,19 +89,19 @@ namespace Chatbot.API.Services
                 return result;
             }
 
-            if ((intent.IsDirectProductLookup || !string.IsNullOrWhiteSpace(intent.LookupField)) &&
-     intent.MentionedProducts != null &&
-     intent.MentionedProducts.Count > 0)
+            if (intent.IsDirectProductLookup)
             {
                 result.FlowType = ChatFlowType.ProductLookup;
                 result.ShouldUseDeterministicFlow = true;
                 result.ShouldUseAiFallback = false;
                 result.ShouldUseRag = false;
-                result.Reason = "Direct product lookup with explicit product";
+                result.Reason = "Direct product lookup detected";
                 return result;
             }
+
             if (!string.IsNullOrWhiteSpace(intent.LookupField) &&
-    !string.IsNullOrWhiteSpace(profile?.LastLookupProductName))
+                (!string.IsNullOrWhiteSpace(profile?.LastLookupProductName) ||
+                 profile?.LastLookupProductId.HasValue == true))
             {
                 result.FlowType = ChatFlowType.ProductLookup;
                 result.ShouldUseDeterministicFlow = true;
@@ -100,6 +110,20 @@ namespace Chatbot.API.Services
                 return result;
             }
             bool hasActiveRecommendationContext = HasRecommendationContext(profile);
+
+            if (profile?.HasActiveCompareContext == true &&
+                profile.LastComparedProducts != null &&
+                profile.LastComparedProducts.Count >= 2 &&
+                (intent.IsFollowUp || string.Equals(intent.IntentType, "followup", StringComparison.OrdinalIgnoreCase)))
+            {
+                result.FlowType = ChatFlowType.Compare;
+                result.ShouldUseDeterministicFlow = true;
+                result.ShouldUseAiFallback = false;
+                result.ShouldUseRag = false;
+                result.Reason = "Compare follow-up detected";
+                return result;
+            }
+
             bool isRefineFollowUp =
     hasActiveRecommendationContext &&
    RecommendationConversationRules.LooksLikeRefineWithinCurrentRecommendation(
@@ -113,7 +137,42 @@ namespace Chatbot.API.Services
                 result.ShouldUseDeterministicFlow = true;
                 result.ShouldUseAiFallback = false;
                 result.ShouldUseRag = false;
-                result.Reason = "Recommendation follow-up routed to refinement";
+                if (RecommendationConversationRules.HasHardRefinementSignal(text, intent))
+                {
+                    var isFollowUpIntent = intent.IsFollowUp ||
+                        string.Equals(intent.IntentType, "followup", StringComparison.OrdinalIgnoreCase);
+
+                    result.Reason = isFollowUpIntent
+                        ? "Recommendation follow-up with hard refinement signals"
+                        : (intent.PriceMin.HasValue || intent.PriceMax.HasValue || intent.TargetPrice.HasValue
+                            ? "Recommendation context + filter fragment detected"
+                            : "Recommendation context + hard refinement signals");
+                }
+                else
+                {
+                    result.Reason = "Recommendation follow-up routed to refinement";
+                }
+                return result;
+            }
+
+            if (intent.IsBrandSwitch)
+            {
+                result.FlowType = ChatFlowType.BrandSwitch;
+                result.ShouldUseDeterministicFlow = true;
+                result.ShouldUseAiFallback = false;
+                result.ShouldUseRag = false;
+                result.Reason = "Brand switch detected";
+                return result;
+            }
+
+            if (hasActiveRecommendationContext &&
+                RecommendationConversationRules.LooksLikeRecommendationFollowUp(text, intent, profile))
+            {
+                result.FlowType = ChatFlowType.RecommendationFollowUp;
+                result.ShouldUseDeterministicFlow = true;
+                result.ShouldUseAiFallback = false;
+                result.ShouldUseRag = false;
+                result.Reason = "Recommendation follow-up detected";
                 return result;
             }
             bool isExpandFollowUp =
@@ -155,16 +214,6 @@ namespace Chatbot.API.Services
                 return result;
             }
 
-            if (intent.IsBrandSwitch)
-            {
-                result.FlowType = ChatFlowType.Refinement;
-                result.ShouldUseDeterministicFlow = true;
-                result.ShouldUseAiFallback = false;
-                result.ShouldUseRag = false;
-                result.Reason = "Brand switch routed as refinement";
-                return result;
-            }
-
             bool isHardFilterOnlySearch =
     FlowIntentHeuristics.IsHardFilterOnlySearch(intent, normalizedMessage);
 
@@ -180,9 +229,9 @@ namespace Chatbot.API.Services
                 result.ShouldUseDeterministicFlow = true;
                 result.ShouldUseAiFallback = false;
                 result.ShouldUseRag = false;
-                result.Reason = isHardFilterOnlySearch
-                    ? "Hard filter only search"
-                    : (intent.IsProductSearch ? "Product search detected" : "Price-only product search detected");
+                result.Reason = intent.IsProductSearch
+                    ? "Product search detected"
+                    : (isPriceOnlySearch ? "Price-only product search detected" : "Hard filter only search");
                 return result;
             }
 

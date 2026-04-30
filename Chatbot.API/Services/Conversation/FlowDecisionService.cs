@@ -21,6 +21,36 @@ namespace Chatbot.API.Services.Conversation
             bool hasCompareContext = HasCompareContext(conversationProfile);
             bool hasLookupContext = HasLookupContext(conversationProfile);
 
+            if (ShouldUseLookupFollowUp(hasLookupContext, text, effectiveIntent))
+            {
+                routing.FlowType = ChatFlowType.ProductLookup;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = false;
+                routing.Reason = "Forced by lookup follow-up";
+                return routing;
+            }
+
+            if (ShouldUseCompareFollowUp(hasCompareContext, text, effectiveIntent, conversationProfile))
+            {
+                routing.FlowType = ChatFlowType.Compare;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = false;
+                routing.Reason = "Forced by compare follow-up";
+                return routing;
+            }
+
+            if (FlowIntentHeuristics.IsStaticKnowledgeQuestion(text))
+            {
+                routing.FlowType = ChatFlowType.Unknown;
+                routing.ShouldUseDeterministicFlow = false;
+                routing.ShouldUseAiFallback = true;
+                routing.ShouldUseRag = true;
+                routing.Reason = "Static knowledge question overrides conversation context";
+                return routing;
+            }
+
             // 1) Trust explicit intent first.
             if (ShouldForceOrderLookup(effectiveIntent))
             {
@@ -182,6 +212,19 @@ namespace Chatbot.API.Services.Conversation
                     routing.Reason = "Forced by recommendation follow-up refinement fallback";
                     return routing;
                 }
+
+                if (hasRecommendationContext &&
+                    (string.Equals(effectiveIntent.IntentType, "refine", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(effectiveIntent.IntentType, "followup", StringComparison.OrdinalIgnoreCase) ||
+                     effectiveIntent.IsFollowUp))
+                {
+                    routing.FlowType = ChatFlowType.RecommendationFollowUp;
+                    routing.ShouldUseDeterministicFlow = true;
+                    routing.ShouldUseAiFallback = false;
+                    routing.ShouldUseRag = false;
+                    routing.Reason = "Forced by recommendation follow-up context fallback";
+                    return routing;
+                }
             }
             // 4) Hard filter only search should remain deterministic, but only when recommendation context is not active.
             if (FlowIntentHeuristics.IsHardFilterOnlySearch(effectiveIntent, text) && !hasRecommendationContext)
@@ -238,9 +281,10 @@ namespace Chatbot.API.Services.Conversation
                                         .Distinct(StringComparer.OrdinalIgnoreCase)
                                         .Count() >= 2;
 
-            return (intent.IsDirectCompare && namesTwoProducts) ||
-                   string.Equals(intent.IntentType, "compare", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(intent.RouteFlow, ChatFlowType.Compare, StringComparison.OrdinalIgnoreCase);
+            return namesTwoProducts &&
+                   (intent.IsDirectCompare ||
+                    string.Equals(intent.IntentType, "compare", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(intent.RouteFlow, ChatFlowType.Compare, StringComparison.OrdinalIgnoreCase));
         }
 
         private static bool ShouldForceServiceOrPolicy(ParsedIntent? intent, string message)
@@ -251,8 +295,7 @@ namespace Chatbot.API.Services.Conversation
             return string.Equals(intent.IntentType, ChatFlowType.ServiceInfo, StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(intent.IntentType, ChatFlowType.PolicyInfo, StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(intent.RouteFlow, ChatFlowType.ServiceInfo, StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(intent.RouteFlow, ChatFlowType.PolicyInfo, StringComparison.OrdinalIgnoreCase) ||
-                   FlowIntentHeuristics.IsStaticKnowledgeQuestion(message);
+                   string.Equals(intent.RouteFlow, ChatFlowType.PolicyInfo, StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool ShouldForceDirectProductLookup(ParsedIntent? intent)
@@ -508,9 +551,6 @@ namespace Chatbot.API.Services.Conversation
                 !string.IsNullOrWhiteSpace(intent.Brand) ||
                 !string.IsNullOrWhiteSpace(intent.Category) ||
                 !string.IsNullOrWhiteSpace(intent.Target) ||
-                intent.PriceMin.HasValue ||
-                intent.PriceMax.HasValue ||
-                intent.TargetPrice.HasValue ||
                 intent.WantsFuelSaving ||
                 intent.WantsLargeStorage ||
                 intent.WantsEasyControl ||
@@ -537,15 +577,7 @@ namespace Chatbot.API.Services.Conversation
                 text.Contains("dễ đi") ||
                 text.Contains("de di") ||
                 text.Contains("dễ chống chân") ||
-                text.Contains("de chong chan") ||
-                text.Contains("dưới") ||
-                text.Contains("duoi") ||
-                text.Contains("trên") ||
-                text.Contains("tren") ||
-                text.Contains("tầm") ||
-                text.Contains("tam") ||
-                text.Contains("khoảng") ||
-                text.Contains("khoang");
+                text.Contains("de chong chan");
 
             return hasStructuredConstraint || hasTextConstraint;
         }

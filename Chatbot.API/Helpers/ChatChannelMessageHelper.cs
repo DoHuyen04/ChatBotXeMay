@@ -88,6 +88,7 @@ Gõ /menu để hiện lại menu nhanh.
                 "Xe cho nữ" => "Tư vấn xe máy phù hợp cho nữ",
                 "Dưới 40 triệu" => "Tư vấn xe máy dưới 40 triệu",
                 "Kiểm tra giá xe" => "Cho tôi biết giá các mẫu xe nổi bật",
+                "Gặp nhân viên" => HumanSupportHelper.TelegramQuickAction,
                 _ => normalized
             };
         }
