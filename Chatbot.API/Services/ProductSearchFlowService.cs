@@ -10,6 +10,8 @@ namespace Chatbot.API.Services
 {
     public class ProductSearchFlowService : IProductSearchFlowService
     {
+        private static readonly string[] KnownBrands = { "Honda", "Yamaha", "Suzuki", "SYM", "Piaggio" };
+
         private readonly IWebBanXeMayToolClient _toolClient;
         private readonly IConversationPreferenceService _conversationPreferenceService;
         private readonly IProductRecommendationService _productRecommendationService;
@@ -94,6 +96,11 @@ namespace Chatbot.API.Services
             var excludedBrands = BuildExcludedBrands(intent, profile);
             var excludedCategories = BuildExcludedCategories(intent, profile);
             var hasIntentBrandExclusions = intent.ExcludedBrands.Any();
+
+            if (intent.IsProductCountQuery)
+            {
+                return await HandleProductCountQueryAsync(conversationId, normalizedMessage, intent, profile);
+            }
 
             bool hasSearchSignals =
     intent.IsProductSearch ||
@@ -503,6 +510,171 @@ namespace Chatbot.API.Services
                 ProductUrl = ChatProductCardMapper.BuildProductUrl(product),
                 ThuongHieu = product.ThuongHieu,
                 Loai = product.Loai
+            };
+        }
+
+        private async Task<ChatResponse> HandleProductCountQueryAsync(
+            string conversationId,
+            string normalizedMessage,
+            ParsedIntent intent,
+            CustomerPreferenceProfile profile)
+        {
+            var text = NormalizeText(normalizedMessage);
+            var brand = !string.IsNullOrWhiteSpace(intent.Brand)
+                ? intent.Brand
+                : LooksLikeWholeShopCount(text)
+                    ? null
+                    : profile?.PreferredBrand;
+
+            if (AsksBrandInventory(text) && string.IsNullOrWhiteSpace(intent.Brand))
+            {
+                return await BuildBrandInventoryReplyAsync(conversationId);
+            }
+
+            var category = intent.Category;
+
+            var result = await _toolClient.GetProductsByFiltersAsync(
+                brand,
+                null,
+                null,
+                category,
+                take: 1);
+
+            var count = ResolveCount(result);
+            var filterText = BuildCountFilterText(brand, category);
+
+            var reply = count == 0
+                ? $"Hiện shop chưa có xe nào theo nhóm {filterText} trong hệ thống."
+                : $"Hiện shop có {count} xe theo nhóm {filterText} trong hệ thống.";
+
+            return new ChatResponse
+            {
+                Success = true,
+                ConversationId = conversationId,
+                UsedAI = false,
+                UsedTool = ToolNames.GetProductsByFilters,
+                Reply = reply,
+                Products = new List<ChatProductCard>()
+            };
+        }
+
+        private async Task<ChatResponse> BuildBrandInventoryReplyAsync(string conversationId)
+        {
+            var countTasks = KnownBrands
+                .Select(async brand =>
+                {
+                    var result = await _toolClient.GetProductsByFiltersAsync(
+                        brand,
+                        null,
+                        null,
+                        null,
+                        take: 1);
+
+                    return new
+                    {
+                        Brand = brand,
+                        Count = ResolveCount(result)
+                    };
+                })
+                .ToArray();
+
+            var brandCounts = (await Task.WhenAll(countTasks))
+                .Where(x => x.Count > 0)
+                .OrderBy(x => x.Brand)
+                .ToList();
+
+            var brands = brandCounts.Select(x => x.Brand).ToList();
+            var brandList = brands.Count == 0
+                ? "chưa có hãng nào"
+                : string.Join(", ", brands);
+
+            var detail = brandCounts.Count == 0
+                ? string.Empty
+                : $" ({string.Join("; ", brandCounts.Select(x => $"{x.Brand}: {x.Count} xe"))})";
+
+            return new ChatResponse
+            {
+                Success = true,
+                ConversationId = conversationId,
+                UsedAI = false,
+                UsedTool = ToolNames.GetProductsByFilters,
+                Reply = $"Hiện shop có {brandCounts.Count} hãng xe: {brandList}{detail}.",
+                Products = new List<ChatProductCard>()
+            };
+        }
+
+        private static bool AsksBrandInventory(string normalizedText)
+        {
+            return ContainsAny(normalizedText,
+                "bao nhieu hang",
+                "may hang",
+                "nhung hang",
+                "hang gi",
+                "hang nao",
+                "co hang nao",
+                "co nhung hang nao",
+                "co nhung hang gi",
+                "cac hang",
+                "danh sach hang");
+        }
+
+        private static bool LooksLikeWholeShopCount(string normalizedText)
+        {
+            return ContainsAny(normalizedText,
+                "shop",
+                "cua hang",
+                "ben minh",
+                "ben shop",
+                "toan bo",
+                "tat ca");
+        }
+
+        private static bool ContainsAny(string text, params string[] values)
+        {
+            if (string.IsNullOrWhiteSpace(text) || values == null || values.Length == 0)
+                return false;
+
+            return values.Any(x =>
+                !string.IsNullOrWhiteSpace(x) &&
+                text.Contains(x, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static int ResolveCount(ProductSearchResponseDto? result)
+        {
+            if (result == null)
+                return 0;
+
+            if (result.Count > 0)
+                return result.Count;
+
+            return result.Items?.Count ?? 0;
+        }
+
+        private static string BuildCountFilterText(string? brand, string? category)
+        {
+            var parts = new List<string>();
+
+            if (!string.IsNullOrWhiteSpace(brand))
+                parts.Add($"hãng {brand.Trim()}");
+
+            if (!string.IsNullOrWhiteSpace(category))
+                parts.Add(DisplayCategory(category));
+
+            return parts.Count == 0
+                ? "toàn bộ xe"
+                : string.Join(" ", parts);
+        }
+
+        private static string DisplayCategory(string category)
+        {
+            var normalized = NormalizeCategory(category);
+
+            return normalized switch
+            {
+                "xe ga" => "xe ga",
+                "xe so" => "xe số",
+                "con tay" => "côn tay",
+                _ => category.Trim()
             };
         }
     }

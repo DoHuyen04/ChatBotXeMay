@@ -3,6 +3,7 @@ using Chatbot.API.Helpers;
 using Chatbot.API.Models.Intent;
 using Chatbot.API.Models.Responses;
 using Chatbot.API.Models.ToolApi;
+using Chatbot.API.Services.Conversation;
 using Chatbot.API.Services.Interfaces;
 using Chatbot.API.Tools;
 
@@ -76,10 +77,13 @@ namespace Chatbot.API.Services
     : InferLookupField(normalizedMessage);
 
             bool hasLookupField = !string.IsNullOrWhiteSpace(effectiveLookupField);
-            bool hasLookupContext = !string.IsNullOrWhiteSpace(profile.LastLookupProductName);
+            bool hasLookupContext = HasAnyRecentProductContext(profile);
 
             bool isReferenceLookupFollowUp = IsLookupReferenceLikeMessage(normalizedMessage);
             bool hasExplicitProductSignal = HasExplicitProductSignal(normalizedMessage, intent);
+            bool isContextualLookupFollowUp =
+                hasLookupContext &&
+                LookupConversationRules.LooksLikeLookupFollowUp(normalizedMessage);
 
             bool isPriceLookup = string.Equals(effectiveLookupField, "price", StringComparison.OrdinalIgnoreCase);
             bool isStockLookup = string.Equals(effectiveLookupField, "stock", StringComparison.OrdinalIgnoreCase);
@@ -122,7 +126,8 @@ namespace Chatbot.API.Services
                 !isPriceLookup &&
                 !isStockLookup &&
                 !hasExplicitProductSignal &&
-                !isReferenceLookupFollowUp)
+                !isReferenceLookupFollowUp &&
+                !isContextualLookupFollowUp)
             {
                 return new ChatResponse
                 {
@@ -137,6 +142,7 @@ namespace Chatbot.API.Services
                 hasLookupContext &&
                 (
                     isReferenceLookupFollowUp ||
+                    isContextualLookupFollowUp ||
                     (
                         string.Equals(profile.ActiveFlow, ChatFlowType.ProductLookup, StringComparison.OrdinalIgnoreCase) &&
                         isStockLookup &&
@@ -157,7 +163,7 @@ namespace Chatbot.API.Services
             var hasSearchableCandidate =
      intent.MentionedProducts != null && intent.MentionedProducts.Count > 0;
 
-            if (!hasSearchableCandidate && !hasLookupContext && !intent.IsDirectProductLookup)
+            if (!hasSearchableCandidate && !hasLookupContext && !intent.IsDirectProductLookup && !hasExplicitProductSignal)
             {
                 return null;
             }
@@ -328,6 +334,15 @@ namespace Chatbot.API.Services
 
                 if (!string.IsNullOrWhiteSpace(profile.LastLookupProductName))
                     candidates.Add(profile.LastLookupProductName);
+
+                if (profile.LastRecommendedProducts != null && profile.LastRecommendedProducts.Count > 0)
+                    candidates.AddRange(profile.LastRecommendedProducts);
+
+                if (profile.CurrentRecommendedProducts != null && profile.CurrentRecommendedProducts.Count > 0)
+                    candidates.AddRange(profile.CurrentRecommendedProducts);
+
+                if (profile.LastMentionedProducts != null && profile.LastMentionedProducts.Count > 0)
+                    candidates.AddRange(profile.LastMentionedProducts);
             }
 
             if (candidates.Count == 0 && !string.IsNullOrWhiteSpace(normalizedMessage))
@@ -391,8 +406,21 @@ namespace Chatbot.API.Services
             var text = message.Trim().ToLowerInvariant();
 
             return text.Contains("mẫu đó") ||
+                   text.Contains("mau do") ||
+                   text.Contains("mẫu này") ||
+                   text.Contains("mau nay") ||
+                   text.Contains("mẫu trên") ||
+                   text.Contains("mau tren") ||
                    text.Contains("con đó") ||
+                   text.Contains("con do") ||
+                   text.Contains("con này") ||
+                   text.Contains("con nay") ||
                    text.Contains("xe đó") ||
+                   text.Contains("xe do") ||
+                   text.Contains("xe này") ||
+                   text.Contains("xe nay") ||
+                   text.Contains("xe trên") ||
+                   text.Contains("xe tren") ||
                    text.Contains("mẫu kia") ||
                    text.Contains("con kia") ||
                    text.Contains("xe kia") ||
@@ -417,6 +445,22 @@ namespace Chatbot.API.Services
             if (candidateNames.Count == 0 && profile.LastMentionedProducts != null)
             {
                 candidateNames = profile.LastMentionedProducts
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+
+            if (candidateNames.Count == 0 && profile.LastRecommendedProducts != null)
+            {
+                candidateNames = profile.LastRecommendedProducts
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+
+            if (candidateNames.Count == 0 && profile.CurrentRecommendedProducts != null)
+            {
+                candidateNames = profile.CurrentRecommendedProducts
                     .Where(x => !string.IsNullOrWhiteSpace(x))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
@@ -558,11 +602,11 @@ namespace Chatbot.API.Services
                     return $"Mình nhận ra bạn đang hỏi về **trả góp** cho **{product.Ten}**. Hiện dữ liệu tra cứu chưa có bảng trả góp chi tiết, nhưng giá xe hiện tại là **{product.Gia:N0} VNĐ**. Nếu bạn muốn, mình có thể giúp bạn ước lượng mức trả trước và số tiền cần chuẩn bị ban đầu.";
 
                 case "detail":
-                    return BuildDetailReply(product);
+                    return BuildDetailReply(product, normalizedMessage);
 
                 default:
                     var detail = await _toolClient.GetProductDetailAsync(product.Id);
-                    return BuildDetailReply(detail ?? product);
+                    return BuildDetailReply(detail ?? product, normalizedMessage);
             }
         }
 
@@ -596,9 +640,18 @@ namespace Chatbot.API.Services
             return "detail";
         }
 
-        private static string BuildDetailReply(ProductSummaryDto product)
+        private static string BuildDetailReply(ProductSummaryDto product, string normalizedMessage)
         {
             var sb = new StringBuilder();
+            var text = NormalizeText(normalizedMessage);
+            var overview = BuildProductOverview(product);
+            var strengths = BuildProductStrengths(product, text);
+            var tradeoffs = BuildProductTradeoffs(product, text);
+            var fitLine = BuildFitLine(product, text);
+            var categoryAnswer = BuildCategoryAnswerLine(product, text);
+
+            if (!string.IsNullOrWhiteSpace(categoryAnswer))
+                return categoryAnswer;
 
             sb.AppendLine($"**{product.Ten}**");
             sb.AppendLine($"- Giá: **{product.Gia:N0} VNĐ**");
@@ -619,7 +672,246 @@ namespace Chatbot.API.Services
                 sb.AppendLine("- Tình trạng: hiện đang hết hàng");
             }
 
+            if (!string.IsNullOrWhiteSpace(overview))
+                sb.AppendLine($"- Nhận xét nhanh: {overview}");
+
+            if (!string.IsNullOrWhiteSpace(fitLine))
+                sb.AppendLine($"- Theo tiêu chí bạn hỏi: {fitLine}");
+
+            sb.AppendLine();
+            sb.AppendLine("Ưu điểm:");
+            foreach (var item in strengths)
+                sb.AppendLine($"- {item}");
+
+            sb.AppendLine();
+            sb.AppendLine("Nhược điểm/cần cân nhắc:");
+            foreach (var item in tradeoffs)
+                sb.AppendLine($"- {item}");
+
+            sb.AppendLine();
+            sb.AppendLine("Bạn có thể nói thêm nhu cầu như đi học, đi làm, xe ga/xe số/côn tay, cốp rộng, tiết kiệm xăng hoặc ngân sách để mình tư vấn sát hơn trên đúng mẫu này.");
+
             return sb.ToString().Trim();
+        }
+
+        private static string BuildProductOverview(ProductSummaryDto product)
+        {
+            var category = ResolveCanonicalCategory(product);
+
+            if (category == "xe ga")
+                return "mẫu xe ga thiên về sự tiện lợi, dễ dùng trong phố và hợp nhu cầu hằng ngày.";
+
+            if (category == "xe so")
+                return "mẫu xe số thực dụng, dễ bảo dưỡng và thường hợp nhu cầu đi học, đi làm tiết kiệm.";
+
+            if (category == "con tay")
+                return "mẫu côn tay thiên về cảm giác lái và phong cách thể thao hơn là sự tiện dụng thuần túy.";
+
+            return "mẫu xe đáng cân nhắc nếu mức giá, kiểu dáng và nhu cầu sử dụng của bạn khớp với nhóm xe này.";
+        }
+
+        private static List<string> BuildProductStrengths(ProductSummaryDto product, string normalizedMessage)
+        {
+            var result = new List<string>();
+            var category = ResolveCanonicalCategory(product);
+            var name = NormalizeText(product.Ten);
+
+            if (category == "xe ga")
+            {
+                result.Add("Dễ chạy trong phố, không cần sang số, hợp đi lại hằng ngày.");
+                result.Add("Tiện hơn xe số nếu bạn ưu tiên sự nhàn và gọn khi di chuyển.");
+            }
+            else if (category == "xe so")
+            {
+                result.Add("Chi phí sử dụng thường dễ chịu, hợp người cần xe bền và tiết kiệm.");
+                result.Add("Kết cấu đơn giản, dễ bảo dưỡng hơn nhiều mẫu xe ga.");
+            }
+            else if (category == "con tay")
+            {
+                result.Add("Cảm giác lái chủ động, dáng xe thể thao và hợp người thích xe cá tính.");
+                result.Add("Phù hợp hơn nếu bạn đã quen điều khiển côn tay.");
+            }
+            else
+            {
+                result.Add("Có thông tin giá và tồn kho rõ trong hệ thống để bạn cân nhắc nhanh.");
+                result.Add("Có thể dùng làm mẫu tham chiếu để so thêm theo giá, tiện ích hoặc nhu cầu đi lại.");
+            }
+
+            if (name.Contains("vision") || name.Contains("janus") || name.Contains("latte") || name.Contains("grande"))
+                result.Add("Dáng xe tương đối dễ tiếp cận, hợp người muốn xe nhẹ và dễ dùng.");
+
+            if (name.Contains("lead") || name.Contains("latte") || name.Contains("freego") || name.Contains("air blade"))
+                result.Add("Đáng xem nếu bạn quan tâm đến độ tiện dụng và không gian chứa đồ.");
+
+            if (normalizedMessage.Contains("di lam"))
+                result.Add("Có thể đáp ứng nhu cầu đi làm nếu quãng đường chủ yếu trong phố và bạn ưu tiên sự ổn định.");
+
+            if (normalizedMessage.Contains("di hoc"))
+                result.Add("Có thể hợp đi học nếu bạn cần xe dễ chạy, dễ gửi và chi phí dùng hằng ngày không quá cao.");
+
+            if (normalizedMessage.Contains("tiet kiem xang") || normalizedMessage.Contains("hao xang"))
+                result.Add("Nên kiểm tra thêm mức tiêu hao thực tế, nhưng nhóm xe này có thể cân nhắc nếu bạn ưu tiên chi phí vận hành.");
+
+            return result.Distinct(StringComparer.OrdinalIgnoreCase).Take(4).ToList();
+        }
+
+        private static List<string> BuildProductTradeoffs(ProductSummaryDto product, string normalizedMessage)
+        {
+            var result = new List<string>();
+            var category = ResolveCanonicalCategory(product);
+
+            if (category == "xe ga")
+            {
+                result.Add("Chi phí bảo dưỡng và sửa chữa thường cao hơn xe số.");
+                result.Add("Nếu ưu tiên tiết kiệm tối đa, bạn nên so thêm với các mẫu xe số cùng tầm giá.");
+            }
+            else if (category == "xe so")
+            {
+                result.Add("Ít tiện ích hơn xe ga, đặc biệt là cốp và sự nhàn khi chạy phố đông.");
+                result.Add("Kiểu dáng thường thực dụng hơn, không hợp nếu bạn ưu tiên vẻ hiện đại.");
+            }
+            else if (category == "con tay")
+            {
+                result.Add("Không tiện bằng xe ga/xe số phổ thông khi đi phố đông hoặc cần chở đồ.");
+                result.Add("Cần quen thao tác côn, nên không phải lựa chọn nhẹ nhàng nhất cho người mới.");
+            }
+            else
+            {
+                result.Add("Nên kiểm tra thêm cảm giác ngồi, chiều cao yên và chi phí lăn bánh trước khi chốt.");
+                result.Add("Thông tin mô tả chi tiết trong dữ liệu có thể chưa đủ để kết luận toàn bộ trải nghiệm thực tế.");
+            }
+
+            if (product.SoLuong <= 0)
+                result.Insert(0, "Hiện dữ liệu đang báo hết hàng, nên cần kiểm tra lại trước khi quyết định.");
+
+            if (normalizedMessage.Contains("cop rong") && !LooksLikeLargeStorageCandidate(product))
+                result.Add("Nếu cốp rộng là tiêu chí chính, nên so thêm với Lead, Latte, FreeGo hoặc Air Blade.");
+
+            return result.Distinct(StringComparer.OrdinalIgnoreCase).Take(3).ToList();
+        }
+
+        private static string? BuildCategoryAnswerLine(ProductSummaryDto product, string normalizedMessage)
+        {
+            var askedCategory = ResolveAskedCategory(normalizedMessage);
+            if (askedCategory == null || !LooksLikeCategoryQuestion(normalizedMessage))
+                return null;
+
+            var actualCategory = ResolveCanonicalCategory(product);
+            if (string.IsNullOrWhiteSpace(actualCategory))
+                return null;
+
+            var askedDisplay = DisplayCategory(askedCategory);
+            var actualDisplay = DisplayCategory(actualCategory);
+
+            if (string.Equals(actualCategory, askedCategory, StringComparison.OrdinalIgnoreCase))
+                return $"Có. {product.Ten} thuộc nhóm {actualDisplay}.";
+
+            return $"Không. {product.Ten} thuộc nhóm {actualDisplay}, không phải {askedDisplay}.";
+        }
+
+        private static bool LooksLikeCategoryQuestion(string normalizedMessage)
+        {
+            return normalizedMessage.Contains("co phai") ||
+                   normalizedMessage.Contains("phai la") ||
+                   normalizedMessage.Contains("la xe") ||
+                   normalizedMessage.Contains("thuoc loai") ||
+                   normalizedMessage.Contains("thuoc nhom");
+        }
+
+        private static string? ResolveAskedCategory(string normalizedMessage)
+        {
+            if (normalizedMessage.Contains("tay ga") || normalizedMessage.Contains("xe ga") || normalizedMessage.Contains("scooter"))
+                return "xe ga";
+
+            if (normalizedMessage.Contains("xe so"))
+                return "xe so";
+
+            if (normalizedMessage.Contains("con tay") || normalizedMessage.Contains("xe con"))
+                return "con tay";
+
+            return null;
+        }
+
+        private static string ResolveCanonicalCategory(ProductSummaryDto product)
+        {
+            var category = NormalizeText(product.Loai);
+            var name = NormalizeText(product.Ten);
+
+            if (category.Contains("tay ga") || category.Contains("xe ga") || category.Contains("scooter") ||
+                name.Contains("vision") || name.Contains("lead") || name.Contains("air blade") ||
+                name.Contains("janus") || name.Contains("latte") || name.Contains("grande") ||
+                name.Contains("freego") || name.Contains("address") || name.Contains("burgman") ||
+                name.Contains("impulse") || name.Contains("sh ") || name.Contains("sh150") ||
+                name.Contains("liberty") || name.Contains("medley") || name.Contains("zip") ||
+                name.Contains("attila"))
+                return "xe ga";
+
+            if (category.Contains("xe so") || category.Contains("so") ||
+                name.Contains("wave") || name.Contains("future") || name.Contains("sirius") ||
+                name.Contains("jupiter") || name.Contains("smash") || name.Contains("galaxy"))
+                return "xe so";
+
+            if (category.Contains("con tay") || category.Contains("xe con") ||
+                name.Contains("winner") || name.Contains("exciter") || name.Contains("raider") ||
+                name.Contains("gd110") || name.Contains("husky"))
+                return "con tay";
+
+            return category;
+        }
+
+        private static string DisplayCategory(string category)
+        {
+            return category switch
+            {
+                "xe ga" => "xe tay ga",
+                "xe so" => "xe số",
+                "con tay" => "xe côn tay",
+                _ => category
+            };
+        }
+
+        private static string? BuildFitLine(ProductSummaryDto product, string normalizedMessage)
+        {
+            if (normalizedMessage.Contains("di lam"))
+                return "hợp đi làm hằng ngày nếu bạn ưu tiên xe dễ dùng, ổn định và quãng đường không quá khắc nghiệt.";
+
+            if (normalizedMessage.Contains("di hoc"))
+                return "khá hợp đi học nếu bạn cần xe dễ chạy, dễ gửi và chi phí sử dụng vừa phải.";
+
+            if (normalizedMessage.Contains("cop rong"))
+                return LooksLikeLargeStorageCandidate(product)
+                    ? "mẫu này thuộc nhóm đáng xem khi bạn cần cốp/tiện ích tốt hơn."
+                    : "mẫu này không phải lựa chọn mạnh nhất về cốp, nên nên so thêm vài mẫu thiên tiện dụng.";
+
+            if (normalizedMessage.Contains("tiet kiem xang") || normalizedMessage.Contains("hao xang"))
+                return LooksLikeFuelSavingCandidate(product)
+                    ? "mẫu này khá đáng cân nhắc nếu bạn ưu tiên tiết kiệm xăng."
+                    : "nên so thêm với các mẫu xe số hoặc xe phổ thông tiết kiệm hơn nếu đây là tiêu chí số một.";
+
+            if (normalizedMessage.Contains("de chong chan") || normalizedMessage.Contains("yen thap") || normalizedMessage.Contains("de di"))
+                return LooksLikeLowSeatCandidate(product)
+                    ? "mẫu này khá dễ tiếp cận nếu bạn ưu tiên dễ điều khiển và dễ chống chân."
+                    : "bạn nên thử chiều cao yên thực tế trước, vì tiêu chí dễ chống chân phụ thuộc dáng người.";
+
+            return null;
+        }
+
+        private static bool LooksLikeLargeStorageCandidate(ProductSummaryDto product)
+        {
+            var name = NormalizeText(product.Ten);
+            return name.Contains("lead") || name.Contains("latte") || name.Contains("freego") || name.Contains("air blade");
+        }
+
+        private static bool LooksLikeFuelSavingCandidate(ProductSummaryDto product)
+        {
+            var name = NormalizeText(product.Ten);
+            return name.Contains("vision") || name.Contains("wave") || name.Contains("future") || name.Contains("sirius") || name.Contains("janus");
+        }
+
+        private static bool LooksLikeLowSeatCandidate(ProductSummaryDto product)
+        {
+            var name = NormalizeText(product.Ten);
+            return name.Contains("vision") || name.Contains("janus") || name.Contains("latte") || name.Contains("zip");
         }
 
         private static ChatProductCard MapToCard(ProductSummaryDto product)
@@ -713,6 +1005,15 @@ namespace Chatbot.API.Services
         {
             var productFromText = DetectProductNameFromText(normalizedMessage);
             return !string.IsNullOrWhiteSpace(productFromText);
+        }
+
+        private static bool HasAnyRecentProductContext(CustomerPreferenceProfile profile)
+        {
+            return !string.IsNullOrWhiteSpace(profile.LastLookupProductName) ||
+                   profile.LastLookupProductId.HasValue ||
+                   profile.LastRecommendedProducts?.Count > 0 ||
+                   profile.CurrentRecommendedProducts?.Count > 0 ||
+                   profile.LastMentionedProducts?.Count > 0;
         }
     }
 }

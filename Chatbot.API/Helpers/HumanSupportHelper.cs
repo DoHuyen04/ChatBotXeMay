@@ -1,40 +1,29 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+
 namespace Chatbot.API.Helpers
 {
     public static class HumanSupportHelper
     {
         public const string TelegramQuickAction = "Gap nhan vien";
 
+        private const string KeywordConfigRelativePath = "config/human-support-keywords.json";
+
+        private static readonly Lazy<IReadOnlyList<string>> KeywordConfig = new(LoadHumanSupportKeywords);
+
+        public static IReadOnlyList<string> HumanSupportKeywords => KeywordConfig.Value;
+
         public static bool LooksLikeHumanSupportOrAfterSalesRequest(string? message)
         {
-            var text = NormalizeText(message);
+            return ContainsHumanSupportKeyword(message);
+        }
 
-            string[] keywords =
-            {
-                "bao hanh",
-                "loi xe",
-                "xe bi loi",
-                "hong xe",
-                "doi tra",
-                "hoan tien",
-                "khieu nai",
-                "giao hang",
-                "van chuyen",
-                "thanh toan",
-                "chuyen khoan",
-                "don hang",
-                "ma don",
-                "gap nhan vien",
-                "lien he nhan vien",
-                "lien he tu van",
-                "lien he shop",
-                "nhan vien tu van",
-                "tu van vien",
-                "admin",
-                "ho tro truc tiep",
-                "nguoi that"
-            };
+        public static bool ShouldSuggestHumanSupport(string? message, string? replyText)
+        {
+            var text = NormalizeText($"{message} {replyText}");
 
-            return keywords.Any(k => text.Contains(k, StringComparison.Ordinal));
+            return HumanSupportKeywords.Any(k => text.Contains(k, StringComparison.Ordinal));
         }
 
         public static string BuildReply(string? message, string? channel = null)
@@ -98,26 +87,88 @@ namespace Chatbot.API.Helpers
         private static string NormalizeText(string? value)
         {
             if (string.IsNullOrWhiteSpace(value))
+            {
                 return string.Empty;
+            }
 
-            var text = value.Trim().ToLowerInvariant();
+            var normalized = value.Trim().ToLowerInvariant().Normalize(NormalizationForm.FormD);
+            var sb = new StringBuilder(normalized.Length);
 
-            text = text
-                .Replace('à', 'a').Replace('á', 'a').Replace('ạ', 'a').Replace('ả', 'a').Replace('ã', 'a')
-                .Replace('â', 'a').Replace('ầ', 'a').Replace('ấ', 'a').Replace('ậ', 'a').Replace('ẩ', 'a').Replace('ẫ', 'a')
-                .Replace('ă', 'a').Replace('ằ', 'a').Replace('ắ', 'a').Replace('ặ', 'a').Replace('ẳ', 'a').Replace('ẵ', 'a')
-                .Replace('è', 'e').Replace('é', 'e').Replace('ẹ', 'e').Replace('ẻ', 'e').Replace('ẽ', 'e')
-                .Replace('ê', 'e').Replace('ề', 'e').Replace('ế', 'e').Replace('ệ', 'e').Replace('ể', 'e').Replace('ễ', 'e')
-                .Replace('ì', 'i').Replace('í', 'i').Replace('ị', 'i').Replace('ỉ', 'i').Replace('ĩ', 'i')
-                .Replace('ò', 'o').Replace('ó', 'o').Replace('ọ', 'o').Replace('ỏ', 'o').Replace('õ', 'o')
-                .Replace('ô', 'o').Replace('ồ', 'o').Replace('ố', 'o').Replace('ộ', 'o').Replace('ổ', 'o').Replace('ỗ', 'o')
-                .Replace('ơ', 'o').Replace('ờ', 'o').Replace('ớ', 'o').Replace('ợ', 'o').Replace('ở', 'o').Replace('ỡ', 'o')
-                .Replace('ù', 'u').Replace('ú', 'u').Replace('ụ', 'u').Replace('ủ', 'u').Replace('ũ', 'u')
-                .Replace('ư', 'u').Replace('ừ', 'u').Replace('ứ', 'u').Replace('ự', 'u').Replace('ử', 'u').Replace('ữ', 'u')
-                .Replace('ỳ', 'y').Replace('ý', 'y').Replace('ỵ', 'y').Replace('ỷ', 'y').Replace('ỹ', 'y')
-                .Replace('đ', 'd');
+            foreach (var c in normalized)
+            {
+                if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark)
+                {
+                    sb.Append(c);
+                }
+            }
 
-            return text;
+            return sb
+                .ToString()
+                .Normalize(NormalizationForm.FormC)
+                .Replace('\u0111', 'd')
+                .Replace('\u0110', 'd');
+        }
+
+        private static bool ContainsHumanSupportKeyword(string? message)
+        {
+            var text = NormalizeText(message);
+
+            return HumanSupportKeywords.Any(k => text.Contains(k, StringComparison.Ordinal));
+        }
+
+        private static IReadOnlyList<string> LoadHumanSupportKeywords()
+        {
+            var path = FindKeywordConfigPath();
+            if (path == null)
+            {
+                throw new FileNotFoundException(
+                    "Cannot find shared human support keyword config.",
+                    "human-support-keywords.json");
+            }
+
+            var json = File.ReadAllText(path);
+            var keywords = JsonSerializer.Deserialize<string[]>(json) ?? Array.Empty<string>();
+
+            return keywords
+                .Select(NormalizeText)
+                .Where(k => !string.IsNullOrWhiteSpace(k))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+        }
+
+        private static string? FindKeywordConfigPath()
+        {
+            var directCandidates = new[]
+            {
+                Path.Combine(AppContext.BaseDirectory, KeywordConfigRelativePath),
+                Path.Combine(Environment.CurrentDirectory, KeywordConfigRelativePath),
+                Path.Combine(Environment.CurrentDirectory, "WebBanXeMay", "wwwroot", KeywordConfigRelativePath)
+            };
+
+            foreach (var candidate in directCandidates)
+            {
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            foreach (var root in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
+            {
+                var directory = new DirectoryInfo(root);
+                while (directory != null)
+                {
+                    var candidate = Path.Combine(directory.FullName, "WebBanXeMay", "wwwroot", KeywordConfigRelativePath);
+                    if (File.Exists(candidate))
+                    {
+                        return candidate;
+                    }
+
+                    directory = directory.Parent;
+                }
+            }
+
+            return null;
         }
     }
 }

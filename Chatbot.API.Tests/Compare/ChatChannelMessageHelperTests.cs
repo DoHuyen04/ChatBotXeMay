@@ -5,6 +5,18 @@ namespace Chatbot.API.Tests.Compare;
 
 public class ChatChannelMessageHelperTests
 {
+    [Theory]
+    [InlineData("Xe ga", "muốn mua xe ga")]
+    [InlineData("Xe số", "muốn mua xe số")]
+    public void NormalizeQuickMenuInput_ShouldKeepCategoryButtonsAsFollowUpFriendlyText(
+        string input,
+        string expected)
+    {
+        var normalized = ChatChannelMessageHelper.NormalizeQuickMenuInput(input);
+
+        normalized.Should().Be(expected);
+    }
+
     [Fact]
     public void FormatTelegramReply_ShouldRenderCompareReplyAsHtmlTable_WhenReplyContainsTwoCompareRows()
     {

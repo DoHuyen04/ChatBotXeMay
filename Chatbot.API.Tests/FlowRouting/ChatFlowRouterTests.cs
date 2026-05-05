@@ -121,6 +121,27 @@ public class ChatFlowRouterTests
     }
 
     [Fact]
+    public void Route_ShouldReturnProductLookup_WhenReferenceLookupUsesLastRecommendedProduct()
+    {
+        var intent = new ParsedIntent
+        {
+            LookupField = "detail"
+        };
+
+        var profile = new CustomerPreferenceProfile
+        {
+            HasActiveRecommendationContext = true,
+            LastRecommendedProducts = new List<string> { "Honda Vision", "Yamaha Latte" }
+        };
+
+        var result = _router.Route("thông tin xe này", intent, profile);
+
+        result.FlowType.Should().Be(ChatFlowType.ProductLookup);
+        result.ShouldUseDeterministicFlow.Should().BeTrue();
+        result.ShouldUseAiFallback.Should().BeFalse();
+    }
+
+    [Fact]
     public void Route_ShouldReturnCompare_WhenIntentIsFollowUpAndHasActiveCompareContext()
     {
         var intent = new ParsedIntent

@@ -772,6 +772,13 @@ Tin nhắn người dùng: {normalizedMessage}";
             if (!string.IsNullOrWhiteSpace(intent?.PolicySlot))
                 parts.Add(intent.PolicySlot);
 
+            if (intent?.MentionedProducts != null && intent.MentionedProducts.Count > 0)
+                parts.AddRange(intent.MentionedProducts.Where(x => !string.IsNullOrWhiteSpace(x)));
+
+            var referencedProduct = ResolveReferencedProductForPolicyQuery(normalizedMessage, intent, profile);
+            if (!string.IsNullOrWhiteSpace(referencedProduct))
+                parts.Add(referencedProduct);
+
             if (!string.IsNullOrWhiteSpace(semanticResult?.Brand))
                 parts.Add(semanticResult.Brand);
 
@@ -814,6 +821,59 @@ Tin nhắn người dùng: {normalizedMessage}";
                 .Length;
 
             return words <= 5;
+        }
+
+        private static string? ResolveReferencedProductForPolicyQuery(
+            string? normalizedMessage,
+            ParsedIntent? intent,
+            CustomerPreferenceProfile? profile)
+        {
+            if (intent?.MentionedProducts != null && intent.MentionedProducts.Count > 0)
+                return intent.MentionedProducts.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+
+            if (!LooksLikeProductReference(normalizedMessage) || profile == null)
+                return null;
+
+            if (!string.IsNullOrWhiteSpace(profile.LastLookupProductName))
+                return profile.LastLookupProductName;
+
+            if (!string.IsNullOrWhiteSpace(profile.LastResolvedProductName))
+                return profile.LastResolvedProductName;
+
+            if (profile.LastMentionedProducts != null && profile.LastMentionedProducts.Count > 0)
+                return profile.LastMentionedProducts.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+
+            if (profile.LastRecommendedProducts != null && profile.LastRecommendedProducts.Count > 0)
+                return profile.LastRecommendedProducts.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+
+            if (profile.CurrentRecommendedProducts != null && profile.CurrentRecommendedProducts.Count > 0)
+                return profile.CurrentRecommendedProducts.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+
+            return null;
+        }
+
+        private static bool LooksLikeProductReference(string? message)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+                return false;
+
+            var text = message.Trim().ToLowerInvariant();
+            return text.Contains("xe này") ||
+                   text.Contains("xe nay") ||
+                   text.Contains("xe đó") ||
+                   text.Contains("xe do") ||
+                   text.Contains("xe trên") ||
+                   text.Contains("xe tren") ||
+                   text.Contains("mẫu này") ||
+                   text.Contains("mau nay") ||
+                   text.Contains("mẫu đó") ||
+                   text.Contains("mau do") ||
+                   text.Contains("mẫu trên") ||
+                   text.Contains("mau tren") ||
+                   text.Contains("con này") ||
+                   text.Contains("con nay") ||
+                   text.Contains("con đó") ||
+                   text.Contains("con do");
         }
     
         private static ClarificationResolution ResolveClarificationReply(
@@ -2141,6 +2201,10 @@ turnContext.Reason,
     ShouldUseContextualClassifier(normalizedMessage, effectiveIntent, profile),
     profile.HasActiveRecommendationContext,
     profile.HasActiveCompareContext);
+
+            if (string.Equals(finalRouting.FlowType, ChatFlowType.Compare, StringComparison.OrdinalIgnoreCase))
+                return finalRouting;
+
             if (!ShouldUseContextualClassifier(normalizedMessage, effectiveIntent, profile))
                 return finalRouting;
 
@@ -2319,7 +2383,10 @@ turnContext.Reason,
     CustomerPreferenceProfile profile,
     FlowRoutingResult finalRouting)
         {
-            if (profile == null || finalRouting == null)
+            if (finalRouting == null)
+                return new FlowRoutingResult();
+
+            if (profile == null)
                 return finalRouting;
 
             if (!profile.HasActiveRecommendationContext || !profile.HasActiveCompareContext)
@@ -2331,6 +2398,7 @@ turnContext.Reason,
                 text.Contains("so sanh") ||
                 text.Contains("so voi") ||
                 text.Contains("khac nhau") ||
+                LooksLikeCompareCriterionFollowUp(text, profile) ||
                 (
                     effectiveIntent.MentionedProducts != null &&
                     effectiveIntent.MentionedProducts.Count >= 2
@@ -2382,6 +2450,33 @@ turnContext.Reason,
                 Reason = "force_exit_compare_context_for_recommendation_followup",
                 ShouldUseAiFallback = false
             };
+        }
+        private static bool LooksLikeCompareCriterionFollowUp(string normalizedText, CustomerPreferenceProfile profile)
+        {
+            if (profile == null ||
+                !profile.HasActiveCompareContext ||
+                profile.LastComparedProducts == null ||
+                profile.LastComparedProducts.Count < 2)
+            {
+                return false;
+            }
+
+            var text = NormalizeText(normalizedText);
+
+            return text.Contains("tiet kiem xang") ||
+                   text.Contains("hao xang") ||
+                   text.Contains("cop rong") ||
+                   text.Contains("de chong chan") ||
+                   text.Contains("de di") ||
+                   text.Contains("di lam") ||
+                   text.Contains("di hoc") ||
+                   text.Contains("chon xe nao") ||
+                   text.Contains("nen chon") ||
+                   text.Contains("xe nao") ||
+                   text.Contains("mau nao") ||
+                   text.Contains("tot hon") ||
+                   text.Contains("on hon") ||
+                   text.Contains("hop hon");
         }
         private static string NormalizeText(string? value)
         {

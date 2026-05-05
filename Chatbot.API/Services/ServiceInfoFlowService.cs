@@ -103,6 +103,11 @@ namespace Chatbot.API.Services
                 sb.AppendLine($"Requested policy slot: {intent.PolicySlot}");
             }
 
+            if (intent.MentionedProducts != null && intent.MentionedProducts.Count > 0)
+            {
+                sb.AppendLine($"Referenced product from conversation: {string.Join(", ", intent.MentionedProducts)}");
+            }
+
             if (!string.IsNullOrWhiteSpace(profile.LastSemanticMeaning))
             {
                 sb.AppendLine($"Nearest conversation semantic context: {profile.LastSemanticMeaning}");

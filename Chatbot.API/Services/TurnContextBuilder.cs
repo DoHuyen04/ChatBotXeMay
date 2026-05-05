@@ -298,6 +298,12 @@ namespace Chatbot.API.Services.Conversation
             if (profile.LastMentionedProducts != null && profile.LastMentionedProducts.Count > 0)
                 return profile.LastMentionedProducts.First();
 
+            if (profile.LastRecommendedProducts != null && profile.LastRecommendedProducts.Count > 0)
+                return profile.LastRecommendedProducts.First();
+
+            if (profile.CurrentRecommendedProducts != null && profile.CurrentRecommendedProducts.Count > 0)
+                return profile.CurrentRecommendedProducts.First();
+
             if (state.MentionedProductNames != null && state.MentionedProductNames.Count > 0)
                 return state.MentionedProductNames.First();
 
@@ -557,6 +563,8 @@ namespace Chatbot.API.Services.Conversation
             return new ParsedIntent
             {
                 IntentType = source.IntentType,
+                RouteFlow = source.RouteFlow,
+                PolicySlot = source.PolicySlot,
                 Brand = source.Brand,
                 Category = source.Category,
                 Target = source.Target,
@@ -584,6 +592,7 @@ namespace Chatbot.API.Services.Conversation
 
                 IsDirectProductLookup = source.IsDirectProductLookup,
                 IsProductSearch = source.IsProductSearch,
+                IsProductCountQuery = source.IsProductCountQuery,
                 IsOpenRecommendation = source.IsOpenRecommendation,
                 IsDirectCompare = source.IsDirectCompare,
                 IsOrderLookup = source.IsOrderLookup,
@@ -751,8 +760,13 @@ namespace Chatbot.API.Services.Conversation
                    text.Contains("thi sao") ||
                    text.Contains("vay con") ||
                    text.Contains("the con") ||
+                   text.Contains("mau nay") ||
                    text.Contains("mau do") ||
+                   text.Contains("mau tren") ||
+                   text.Contains("xe nay") ||
                    text.Contains("xe do") ||
+                   text.Contains("xe tren") ||
+                   text.Contains("con nay") ||
                    text.Contains("con do") ||
                    text.Contains("mau kia") ||
                    text.Contains("xe kia") ||
@@ -794,11 +808,16 @@ namespace Chatbot.API.Services.Conversation
 
             text = text.Trim().ToLowerInvariant();
 
-            return text.Length <= 20 &&
+            return text.Length <= 40 &&
                    (
+                       text.Contains("mau nay") ||
                        text.Contains("mau do") ||
+                       text.Contains("mau tren") ||
+                       text.Contains("con nay") ||
                        text.Contains("con do") ||
+                       text.Contains("xe nay") ||
                        text.Contains("xe do") ||
+                       text.Contains("xe tren") ||
                        text.Contains("mau kia") ||
                        text.Contains("con kia") ||
                        text.Contains("xe kia") ||

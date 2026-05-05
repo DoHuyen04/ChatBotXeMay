@@ -213,10 +213,10 @@ namespace Chatbot.API.Controllers
                 Console.WriteLine("Reply: " + chatResult?.Reply);
                 Console.WriteLine("Products count: " + (chatResult?.Products?.Count ?? 0));
 
-                var isHumanSupportRequest =
-                    HumanSupportHelper.LooksLikeHumanSupportOrAfterSalesRequest(messageText);
-                var humanSupportUrl = isHumanSupportRequest ? BuildHumanSupportUrl() : null;
-                var channelReply = isHumanSupportRequest && chatResult?.Reply != null
+                var shouldSuggestHumanSupport =
+                    HumanSupportHelper.ShouldSuggestHumanSupport(messageText, chatResult?.Reply);
+                var humanSupportUrl = shouldSuggestHumanSupport ? BuildHumanSupportUrl() : null;
+                var channelReply = shouldSuggestHumanSupport && chatResult?.Reply != null
                     ? HumanSupportHelper.AppendTelegramSupportLink(chatResult.Reply, humanSupportUrl)
                     : chatResult?.Reply;
 
@@ -228,21 +228,23 @@ namespace Chatbot.API.Controllers
                     channelReply,
                     "Mình chưa có câu trả lời phù hợp. Bạn thử nói rõ hơn nhu cầu như ngân sách, giới tính hoặc loại xe nhé.");
 
-                var mergedTelegramReply = BuildMergedTelegramReply(telegramReply, chatResult?.Products);
-                var mergedHistoryReply = BuildMergedHistoryReply(reply, chatResult?.Products);
+                var visibleProducts = BuildVisibleProductCards(chatResult?.Products, reply);
+
+                var mergedTelegramReply = BuildMergedTelegramReply(telegramReply, visibleProducts);
+                var mergedHistoryReply = BuildMergedHistoryReply(reply, visibleProducts);
 
                 if (!string.IsNullOrWhiteSpace(mergedTelegramReply))
                 {
                     await _telegramService.SendMessageAsync(
                         chatId,
                         mergedTelegramReply,
-                        isHumanSupportRequest
+                        shouldSuggestHumanSupport
                             ? TelegramKeyboardFactory.HumanSupportLink(humanSupportUrl)
                             : TelegramKeyboardFactory.MainMenu(),
                         "HTML");
                 }
 
-                await SendProductCardsAsync(chatId, chatResult?.Products);
+                await SendProductCardsAsync(chatId, visibleProducts);
 
                 await SaveExchangeIfNeededAsync(
                     conversationId,
@@ -550,7 +552,7 @@ namespace Chatbot.API.Controllers
                 return reply;
             }
 
-            var visibleProducts = products.Take(5).ToList();
+            var visibleProducts = products.ToList();
             var sb = new StringBuilder();
 
             sb.AppendLine(reply.Trim());
@@ -574,11 +576,6 @@ namespace Chatbot.API.Controllers
                 }
 
                 sb.AppendLine(line);
-            }
-
-            if (products.Count > visibleProducts.Count)
-            {
-                sb.AppendLine($"... và {products.Count - visibleProducts.Count} mẫu khác.");
             }
 
             return sb.ToString().Trim();
@@ -611,7 +608,7 @@ namespace Chatbot.API.Controllers
             }
 
             var baseUrl = ResolvePublicWebBaseUrl();
-            var visibleProducts = products.Take(5).ToList();
+            var visibleProducts = products;
 
             foreach (var product in visibleProducts)
             {
@@ -664,6 +661,18 @@ namespace Chatbot.API.Controllers
                     }
                 }
             }
+        }
+
+        private static List<ChatProductCard> BuildVisibleProductCards(
+            IReadOnlyCollection<ChatProductCard>? products,
+            string? reply)
+        {
+            if (products == null || products.Count == 0)
+            {
+                return new List<ChatProductCard>();
+            }
+
+            return ChatProductCardMapper.FilterMentionedCardsInReply(products, reply, 5);
         }
 
         private static string BuildProductCardCaption(ChatProductCard product, string? productUrl)

@@ -19,6 +19,9 @@
     const CHANNEL = "web";
     const AUTH_STATE_KEY = "ai_chat_auth_state";
     const AUTH_USER_KEY = "ai_chat_auth_user_id";
+    const HUMAN_SUPPORT_KEYWORDS_URL = "/config/human-support-keywords.json";
+
+    let humanSupportKeywords = [];
 
     const state = {
         isSending: false,
@@ -77,6 +80,27 @@
 
     syncAuthSessionState();
 
+    async function loadHumanSupportKeywords() {
+        try {
+            const response = await fetch(HUMAN_SUPPORT_KEYWORDS_URL, {
+                headers: { Accept: "application/json" },
+            });
+
+            if (!response.ok) return;
+
+            const keywords = await response.json();
+            if (!Array.isArray(keywords)) return;
+
+            humanSupportKeywords = keywords
+                .map(normalizeSupportText)
+                .filter(Boolean);
+        } catch (error) {
+            console.warn("Load human support keywords error:", error);
+        }
+    }
+
+    loadHumanSupportKeywords();
+
     function setCurrentConversationId(id) {
         state.currentConversationId = id || null;
 
@@ -127,36 +151,20 @@
         }, 120);
     }
     function shouldSuggestHumanSupport(message, replyText) {
-        const text = `${message || ""} ${replyText || ""}`.toLowerCase();
+        if (!humanSupportKeywords.length) return false;
 
-        const keywords = [
-            "đơn hàng",
-            "don hang",
-            "mã đơn",
-            "ma don",
-            "giao hàng",
-            "giao hang",
-            "vận chuyển",
-            "van chuyen",
-            "bảo hành",
-            "bao hanh",
-            "đổi trả",
-            "doi tra",
-            "hoàn tiền",
-            "hoan tien",
-            "khiếu nại",
-            "khieu nai",
-            "lỗi xe",
-            "loi xe",
-            "thanh toán",
-            "thanh toan",
-            "nhân viên",
-            "admin",
-            "tư vấn viên",
-            "tu van vien"
-        ];
+        const text = normalizeSupportText(`${message || ""} ${replyText || ""}`);
 
-        return keywords.some(k => text.includes(k));
+        return humanSupportKeywords.some(k => text.includes(k));
+    }
+
+    function normalizeSupportText(value) {
+        return String(value || "")
+            .trim()
+            .toLowerCase()
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .replace(/đ/g, "d");
     }
 
     function addHumanSupportSuggestion() {

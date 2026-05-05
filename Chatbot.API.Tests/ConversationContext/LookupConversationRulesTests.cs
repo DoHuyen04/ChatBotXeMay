@@ -25,6 +25,17 @@ public class LookupConversationRulesTests
         Assert.True(result);
     }
 
+    [Theory]
+    [InlineData("đi làm thì sao")]
+    [InlineData("tiết kiệm xăng không")]
+    [InlineData("cốp rộng không")]
+    public void LooksLikeLookupFollowUp_ReturnsTrue_ForProductAdviceCriteria(string message)
+    {
+        var result = LookupConversationRules.LooksLikeLookupFollowUp(message);
+
+        Assert.True(result);
+    }
+
     [Fact]
     public void LooksLikeDirectProductLookup_ReturnsFalse_ForGeneralRecommendationQuestion()
     {

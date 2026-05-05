@@ -66,7 +66,43 @@ namespace Chatbot.API.Services.Conversation
                 text.Contains("bao nhiêu chiếc") ||
                 text.Contains("bao nhieu chiec") ||
                 text.Contains("số lượng còn") ||
-                text.Contains("so luong con");
+                text.Contains("so luong con") ||
+                text.Contains("thông tin") ||
+                text.Contains("thong tin") ||
+                text.Contains("chi tiết") ||
+                text.Contains("chi tiet") ||
+                text.Contains("tư vấn") ||
+                text.Contains("tu van") ||
+                text.Contains("phù hợp") ||
+                text.Contains("phu hop") ||
+                text.Contains("đi làm") ||
+                text.Contains("di lam") ||
+                text.Contains("đi học") ||
+                text.Contains("di hoc") ||
+                text.Contains("cốp rộng") ||
+                text.Contains("cop rong") ||
+                text.Contains("tiết kiệm xăng") ||
+                text.Contains("tiet kiem xang") ||
+                text.Contains("hao xăng") ||
+                text.Contains("hao xang") ||
+                text.Contains("dễ đi") ||
+                text.Contains("de di") ||
+                text.Contains("dễ chống chân") ||
+                text.Contains("de chong chan") ||
+                text.Contains("yên thấp") ||
+                text.Contains("yen thap") ||
+                text.Contains("xe này") ||
+                text.Contains("xe nay") ||
+                text.Contains("xe đó") ||
+                text.Contains("xe do") ||
+                text.Contains("xe trên") ||
+                text.Contains("xe tren") ||
+                text.Contains("mẫu này") ||
+                text.Contains("mau nay") ||
+                text.Contains("mẫu đó") ||
+                text.Contains("mau do") ||
+                text.Contains("mẫu trên") ||
+                text.Contains("mau tren");
         }
     }
 }

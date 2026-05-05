@@ -41,6 +41,16 @@ namespace Chatbot.API.Services.Conversation
                 return routing;
             }
 
+            if (ShouldUseRecommendationListCompare(hasRecommendationContext, text, effectiveIntent))
+            {
+                routing.FlowType = ChatFlowType.Compare;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = false;
+                routing.Reason = "Forced by recommendation list compare reference";
+                return routing;
+            }
+
             if (FlowIntentHeuristics.IsStaticKnowledgeQuestion(text))
             {
                 routing.FlowType = ChatFlowType.Unknown;
@@ -260,7 +270,14 @@ namespace Chatbot.API.Services.Conversation
 
         private static bool HasLookupContext(CustomerPreferenceProfile? profile)
         {
-            return profile != null && profile.LastLookupProductId.HasValue;
+            return profile != null &&
+                   (
+                       profile.LastLookupProductId.HasValue ||
+                       !string.IsNullOrWhiteSpace(profile.LastLookupProductName) ||
+                       profile.LastRecommendedProducts?.Count > 0 ||
+                       profile.LastMentionedProducts?.Count > 0 ||
+                       profile.CurrentRecommendedProducts?.Count > 0
+                   );
         }
 
         private static bool ShouldForceOrderLookup(ParsedIntent? intent)
@@ -312,7 +329,8 @@ namespace Chatbot.API.Services.Conversation
             if (intent == null) return false;
 
             return string.Equals(intent.IntentType, "recommend", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(intent.RouteFlow, ChatFlowType.Recommendation, StringComparison.OrdinalIgnoreCase);
+                   string.Equals(intent.RouteFlow, ChatFlowType.Recommendation, StringComparison.OrdinalIgnoreCase) ||
+                   intent.IsBrandSwitch;
         }
 
         private static bool ShouldForceSearchFromIntent(ParsedIntent? intent)
@@ -331,6 +349,9 @@ namespace Chatbot.API.Services.Conversation
             if (!hasLookupContext)
                 return false;
 
+            if (LooksLikeExplicitCompareQuestion(message, effectiveIntent))
+                return false;
+
             if (ShouldForceDirectCompare(effectiveIntent) ||
                 ShouldForceRecommendationFromIntent(effectiveIntent) ||
                 ShouldForceSearchFromIntent(effectiveIntent) ||
@@ -341,6 +362,12 @@ namespace Chatbot.API.Services.Conversation
 
             if (effectiveIntent.IsDirectProductLookup)
                 return true;
+
+            if (!string.IsNullOrWhiteSpace(effectiveIntent.LookupField) &&
+                IsLookupReferenceFollowUp(message))
+            {
+                return true;
+            }
 
             return LookupConversationRules.LooksLikeLookupFollowUp(message);
         }
@@ -374,6 +401,43 @@ namespace Chatbot.API.Services.Conversation
                    || IsShortComparePriceFollowUp(message, effectiveIntent)
                    || LooksLikeExplicitCompareQuestion(message, effectiveIntent);
         }
+
+        private static bool ShouldUseRecommendationListCompare(
+            bool hasRecommendationContext,
+            string message,
+            ParsedIntent effectiveIntent)
+        {
+            if (!hasRecommendationContext || effectiveIntent == null)
+                return false;
+
+            if (ShouldForceRecommendationFromIntent(effectiveIntent) ||
+                ShouldForceSearchFromIntent(effectiveIntent) ||
+                ShouldForceDirectProductLookup(effectiveIntent))
+            {
+                return false;
+            }
+
+            return LooksLikeExplicitCompareQuestion(message, effectiveIntent) &&
+                   HasRecommendationListReference(message);
+        }
+
+        private static bool HasRecommendationListReference(string message)
+        {
+            var text = (message ?? string.Empty).Trim().ToLowerInvariant();
+
+            return text.Contains("đầu tiên") ||
+                   text.Contains("dau tien") ||
+                   text.Contains("thứ ") ||
+                   text.Contains("thu ") ||
+                   text.Contains("thứ hai") ||
+                   text.Contains("thu hai") ||
+                   text.Contains("thứ ba") ||
+                   text.Contains("thu ba") ||
+                   text.Contains("thứ tư") ||
+                   text.Contains("thu tu") ||
+                   text.Contains("cuối") ||
+                   text.Contains("cuoi");
+        }
         private static bool IsLookupReferenceFollowUp(string text)
         {
             text = (text ?? string.Empty).Trim().ToLowerInvariant();
@@ -381,9 +445,22 @@ namespace Chatbot.API.Services.Conversation
             return text.Contains("con đầu tiên") ||
                    text.Contains("mẫu đầu tiên") ||
                    text.Contains("xe đầu tiên") ||
+                   text.Contains("xe này") ||
+                   text.Contains("xe nay") ||
+                   text.Contains("mẫu này") ||
+                   text.Contains("mau nay") ||
+                   text.Contains("con này") ||
+                   text.Contains("con nay") ||
+                   text.Contains("xe trên") ||
+                   text.Contains("xe tren") ||
+                   text.Contains("mẫu trên") ||
+                   text.Contains("mau tren") ||
                    text.Contains("mẫu đó") ||
+                   text.Contains("mau do") ||
                    text.Contains("con đó") ||
+                   text.Contains("con do") ||
                    text.Contains("xe đó") ||
+                   text.Contains("xe do") ||
                    text.Contains("mẫu kia") ||
                    text.Contains("con kia") ||
                    text.Contains("xe kia");

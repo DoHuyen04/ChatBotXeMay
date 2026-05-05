@@ -101,7 +101,8 @@ namespace Chatbot.API.Services
 
             if (!string.IsNullOrWhiteSpace(intent.LookupField) &&
                 (!string.IsNullOrWhiteSpace(profile?.LastLookupProductName) ||
-                 profile?.LastLookupProductId.HasValue == true))
+                 profile?.LastLookupProductId.HasValue == true ||
+                 LooksLikeProductReference(text) && HasRecentProductContext(profile)))
             {
                 result.FlowType = ChatFlowType.ProductLookup;
                 result.ShouldUseDeterministicFlow = true;
@@ -256,6 +257,39 @@ namespace Chatbot.API.Services
         {
             return profile?.HasActiveRecommendationContext == true &&
                    profile.LastRecommendedProducts.Count > 0;
+        }
+
+        private static bool HasRecentProductContext(CustomerPreferenceProfile? profile)
+        {
+            return profile != null &&
+                   (
+                       profile.LastRecommendedProducts?.Count > 0 ||
+                       profile.LastMentionedProducts?.Count > 0 ||
+                       profile.CurrentRecommendedProducts?.Count > 0
+                   );
+        }
+
+        private static bool LooksLikeProductReference(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            return text.Contains("xe này") ||
+                   text.Contains("xe nay") ||
+                   text.Contains("xe đó") ||
+                   text.Contains("xe do") ||
+                   text.Contains("xe trên") ||
+                   text.Contains("xe tren") ||
+                   text.Contains("mẫu này") ||
+                   text.Contains("mau nay") ||
+                   text.Contains("mẫu đó") ||
+                   text.Contains("mau do") ||
+                   text.Contains("mẫu trên") ||
+                   text.Contains("mau tren") ||
+                   text.Contains("con này") ||
+                   text.Contains("con nay") ||
+                   text.Contains("con đó") ||
+                   text.Contains("con do");
         }
     }
 }

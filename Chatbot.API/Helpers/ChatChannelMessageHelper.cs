@@ -83,8 +83,8 @@ Gõ /menu để hiện lại menu nhanh.
             return normalized switch
             {
                 "Tư vấn xe" => "Tư vấn xe máy phù hợp cho tôi",
-                "Xe ga" => "Gợi ý các mẫu xe ga phù hợp",
-                "Xe số" => "Gợi ý các mẫu xe số phù hợp",
+                "Xe ga" => "muốn mua xe ga",
+                "Xe số" => "muốn mua xe số",
                 "Xe cho nữ" => "Tư vấn xe máy phù hợp cho nữ",
                 "Dưới 40 triệu" => "Tư vấn xe máy dưới 40 triệu",
                 "Kiểm tra giá xe" => "Cho tôi biết giá các mẫu xe nổi bật",

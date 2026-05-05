@@ -33,4 +33,11 @@
     <Folder Include="Utils\" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Include="..\WebBanXeMay\wwwroot\config\human-support-keywords.json"
+             Link="config\human-support-keywords.json"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

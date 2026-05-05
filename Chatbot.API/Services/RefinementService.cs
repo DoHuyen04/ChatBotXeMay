@@ -124,8 +124,18 @@ namespace Chatbot.API.Services
 
             if (currentTurnHasCategory && !currentTurnHasBrand)
             {
-                intent.Brand = null;
-                profile.PreferredBrand = null;
+                intent.Brand ??= profile.PreferredBrand;
+            }
+
+            if (currentTurnHasCategory && !LooksLikeCategoryExclusionRequest(normalizedMessage))
+            {
+                intent.ExcludedCategories.Clear();
+                profile.ExcludedCategories.Clear();
+
+                if (!string.IsNullOrWhiteSpace(intent.Category))
+                {
+                    profile.PreferredCategory = intent.Category;
+                }
             }
 
             if (currentTurnHasCategory && !currentTurnHasPrice)
@@ -786,6 +796,13 @@ namespace Chatbot.API.Services
                     .ToList();
             }
 
+            if (!string.IsNullOrWhiteSpace(intent.Brand))
+            {
+                items = items
+                    .Where(x => string.Equals(x.ThuongHieu, intent.Brand, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+            }
+
             if (intent.ExcludedCategories.Any())
             {
                 items = items
@@ -1443,6 +1460,30 @@ namespace Chatbot.API.Services
                    text.Contains("con tay");
         }
 
+        private static bool LooksLikeCategoryExclusionRequest(string message)
+        {
+            var text = NormalizeText(message);
+
+            return text.Contains("khong thich xe ga") ||
+                   text.Contains("khong muon xe ga") ||
+                   text.Contains("khong xe ga") ||
+                   text.Contains("tru xe ga") ||
+                   text.Contains("bo xe ga") ||
+                   text.Contains("loai xe ga") ||
+                   text.Contains("khong thich xe so") ||
+                   text.Contains("khong muon xe so") ||
+                   text.Contains("khong xe so") ||
+                   text.Contains("tru xe so") ||
+                   text.Contains("bo xe so") ||
+                   text.Contains("loai xe so") ||
+                   text.Contains("khong thich con tay") ||
+                   text.Contains("khong muon con tay") ||
+                   text.Contains("khong con tay") ||
+                   text.Contains("tru con tay") ||
+                   text.Contains("bo con tay") ||
+                   text.Contains("loai con tay");
+        }
+
         private static bool CurrentTurnHasExplicitBrand(string message)
         {
             var text = NormalizeText(message);
@@ -1769,9 +1810,11 @@ namespace Chatbot.API.Services
 
             var effectiveBrand = currentTurnHasBrand
                 ? intent.Brand
-                : isRelativePriceRequest || currentTurnHasCategory
+                : isRelativePriceRequest
                     ? null
-                    : profile.PreferredBrand;
+                    : !string.IsNullOrWhiteSpace(intent.Brand)
+                        ? intent.Brand
+                        : profile.PreferredBrand;
 
             var effectiveCategory = !string.IsNullOrWhiteSpace(intent.Category)
                 ? intent.Category

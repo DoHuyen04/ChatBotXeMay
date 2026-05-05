@@ -4,6 +4,7 @@ using Chatbot.API.Models.Intent;
 using Chatbot.API.Models.Responses;
 using Chatbot.API.Models.ToolApi;
 using Chatbot.API.Services.Interfaces;
+using System.Text.RegularExpressions;
 
 namespace Chatbot.API.Services
 {
@@ -374,6 +375,12 @@ namespace Chatbot.API.Services
         {
             var candidates = new List<string>();
             bool wantsCompareAll = LooksLikeCompareAllRequest(message);
+            var referencedRecommendedProducts = ResolveRecommendationListReferences(message, profile);
+
+            if (referencedRecommendedProducts.Count > 0)
+            {
+                candidates.AddRange(referencedRecommendedProducts);
+            }
 
             if (intent?.MentionedProducts != null && intent.MentionedProducts.Count > 0)
             {
@@ -419,6 +426,81 @@ namespace Chatbot.API.Services
             return wantsCompareAll || distinct.Count > 2
                 ? distinct
                 : distinct.Take(2).ToList();
+        }
+
+        private static List<string> ResolveRecommendationListReferences(string message, CustomerPreferenceProfile profile)
+        {
+            var recommendedProducts = ResolveActiveRecommendedProducts(profile);
+            if (recommendedProducts.Count == 0)
+                return new List<string>();
+
+            var requestedIndexes = ResolveRequestedRecommendationIndexes(message, recommendedProducts.Count);
+            if (requestedIndexes.Count == 0)
+                return new List<string>();
+
+            return requestedIndexes
+                .Where(index => index >= 0 && index < recommendedProducts.Count)
+                .Select(index => recommendedProducts[index])
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private static List<string> ResolveActiveRecommendedProducts(CustomerPreferenceProfile profile)
+        {
+            if (profile?.CurrentRecommendedProducts != null && profile.CurrentRecommendedProducts.Count > 0)
+                return profile.CurrentRecommendedProducts;
+
+            if (profile?.LastRecommendedProducts != null && profile.LastRecommendedProducts.Count > 0)
+                return profile.LastRecommendedProducts;
+
+            if (profile?.BaseRecommendedProducts != null && profile.BaseRecommendedProducts.Count > 0)
+                return profile.BaseRecommendedProducts;
+
+            return new List<string>();
+        }
+
+        private static List<int> ResolveRequestedRecommendationIndexes(string message, int productCount)
+        {
+            var text = NormalizeText(message);
+            var indexes = new List<int>();
+
+            void Add(int oneBasedIndex)
+            {
+                var zeroBasedIndex = oneBasedIndex - 1;
+                if (zeroBasedIndex >= 0 && zeroBasedIndex < productCount && !indexes.Contains(zeroBasedIndex))
+                    indexes.Add(zeroBasedIndex);
+            }
+
+            if (text.Contains("dau tien"))
+                Add(1);
+
+            if (text.Contains("cuoi"))
+                Add(productCount);
+
+            foreach (Match match in Regex.Matches(text, @"\b(?:xe|mau|con)?\s*(?:thu|so)\s*(\d+)\b"))
+            {
+                if (int.TryParse(match.Groups[1].Value, out var oneBasedIndex))
+                    Add(oneBasedIndex);
+            }
+
+            var wordIndexes = new Dictionary<string, int>
+            {
+                ["mot"] = 1,
+                ["hai"] = 2,
+                ["ba"] = 3,
+                ["bon"] = 4,
+                ["tu"] = 4,
+                ["nam"] = 5
+            };
+
+            foreach (var (word, oneBasedIndex) in wordIndexes)
+            {
+                if (Regex.IsMatch(text, $@"\b(?:thu|so)\s+{word}\b"))
+                    Add(oneBasedIndex);
+            }
+
+            return indexes;
         }
 
         private static CompareQuestionKind DetectCompareQuestionKind(string message, ParsedIntent intent)
@@ -612,9 +694,12 @@ namespace Chatbot.API.Services
                 return "work_fit";
             if (text.Contains("di hoc") || text.Contains("sinh vien"))
                 return "school_fit";
+            if (text.Contains("nen chon") || text.Contains("nen mua") || text.Contains("chon xe nao") || text.Contains("chon mau nao"))
+                return "decide_best";
 
             return rawFeature switch
             {
+                "decide_best" => "decide_best",
                 "storage" => "storage",
                 "large_storage" => "storage",
                 "cop_rong" => "storage",
@@ -680,7 +765,7 @@ namespace Chatbot.API.Services
         {
             var lines = new List<string>();
 
-            lines.Add("Mình so sánh nhanh các mẫu này để bạn dễ chốt:");
+            lines.Add("Mình so sánh nhanh các mẫu này để bạn dễ xem:");
             lines.Add("");
             lines.Add(BuildComparisonTable(products));
             lines.Add("");
@@ -707,11 +792,26 @@ namespace Chatbot.API.Services
             var text = NormalizeText(normalizedMessage);
             var best = PickBestByProfile(products, intent, profile, text);
             var cheapest = products.OrderBy(x => x.Gia).First();
+            var feature = ResolveComparisonFeature(intent, normalizedMessage)
+                          ?? InferFeatureFromMessageOnly(normalizedMessage);
+            var shouldCloseWithChoice = ShouldCloseWithChoice(normalizedMessage, intent, feature);
+
+            if (!shouldCloseWithChoice)
+            {
+                return "Nếu muốn chốt mẫu phù hợp hơn, bạn nói thêm tiêu chí như cốp rộng, tiết kiệm xăng, dễ chống chân, đi làm hoặc giá mềm.";
+            }
+
+            if (!string.IsNullOrWhiteSpace(feature) &&
+                !string.Equals(feature, "decide_best", StringComparison.OrdinalIgnoreCase))
+            {
+                var bestByFeature = PickBestByComparisonFeature(products, feature);
+                return $"Chốt lại: nếu ưu tiên **{GetComparisonFeatureLabel(feature)}**, mình sẽ chọn **{bestByFeature.Ten}** hơn, vì {BuildFeatureChoiceReason(bestByFeature, feature)}.";
+            }
 
             if (string.Equals(best.Ten, cheapest.Ten, StringComparison.OrdinalIgnoreCase))
-                return $"Nếu chốt theo hướng **dễ mua, chi phí hợp lý**, mình nghiêng về **{best.Ten}** vì giá đang mềm và vẫn đáp ứng tốt nhu cầu cơ bản.";
+                return $"Chốt lại: nếu cần chọn một mẫu, mình nghiêng về **{best.Ten}** theo hướng **dễ mua, chi phí hợp lý**, vì giá đang mềm và vẫn đáp ứng tốt nhu cầu cơ bản.";
 
-            return $"Nếu ưu tiên **đúng nhu cầu sử dụng**, mình nghiêng về **{best.Ten}**. Còn nếu tiêu chí số 1 là **giá mềm nhất**, **{cheapest.Ten}** sẽ dễ cân nhắc hơn.";
+            return $"Chốt lại: nếu ưu tiên **đúng nhu cầu sử dụng**, mình nghiêng về **{best.Ten}**. Còn nếu tiêu chí số 1 là **giá mềm nhất**, **{cheapest.Ten}** sẽ dễ cân nhắc hơn.";
         }
 
         private static string BuildComparisonTable(IReadOnlyList<ProductSummaryDto> products)
@@ -900,34 +1000,218 @@ namespace Chatbot.API.Services
             bool wantsStorage =
                 intent.WantsLargeStorage || profile.WantsLargeStorage || ContainsAny(text, "cop rong", "dung do", "nhieu do");
 
+            var feature = ResolveComparisonFeature(intent, normalizedMessage)
+                          ?? InferFeatureFromMessageOnly(normalizedMessage);
+            var shouldCloseWithChoice = ShouldCloseWithChoice(normalizedMessage, intent, feature);
+
+            if (!shouldCloseWithChoice)
+            {
+                return "Nếu muốn mình chọn ra mẫu phù hợp hơn, bạn nói thêm tiêu chí ưu tiên như giá mềm, cốp rộng, tiết kiệm xăng, dễ chống chân hoặc đi làm hằng ngày.";
+            }
+
+            if (!string.IsNullOrWhiteSpace(feature) &&
+                !string.Equals(feature, "decide_best", StringComparison.OrdinalIgnoreCase))
+            {
+                var preferredByFeature = PickBestByComparisonFeature(new[] { a, b }, feature);
+                return $"Chốt lại: nếu ưu tiên **{GetComparisonFeatureLabel(feature)}**, mình sẽ chọn **{preferredByFeature.Ten}** hơn, vì {BuildFeatureChoiceReason(preferredByFeature, feature)}.";
+            }
+
             var preferred = PickBetterByProfile(a, b, wantsFemale, wantsMale, forWork, forSchool, wantsFuelSaving, wantsEasy, wantsStorage);
 
             if (wantsFemale)
-                return $"Nếu chọn theo hướng **dễ đi và hợp nữ hơn**, mình nghiêng về **{preferred.Ten}**.";
+                return $"Chốt lại: nếu chọn theo hướng **dễ đi và hợp nữ hơn**, mình nghiêng về **{preferred.Ten}**.";
 
             if (wantsMale)
-                return $"Nếu chọn theo hướng **chắc xe và nam tính hơn**, mình nghiêng về **{preferred.Ten}**.";
+                return $"Chốt lại: nếu chọn theo hướng **chắc xe và nam tính hơn**, mình nghiêng về **{preferred.Ten}**.";
 
             if (forWork)
-                return $"Nếu dùng để **đi làm hằng ngày**, mình nghiêng về **{preferred.Ten}** vì dễ dùng và thực tế hơn.";
+                return $"Chốt lại: nếu dùng để **đi làm hằng ngày**, mình nghiêng về **{preferred.Ten}** vì dễ dùng và thực tế hơn.";
 
             if (forSchool)
-                return $"Nếu dùng để **đi học / sinh viên**, mình nghiêng về **{preferred.Ten}** vì dễ đi và chi phí dùng lâu dài dễ chịu hơn.";
+                return $"Chốt lại: nếu dùng để **đi học / sinh viên**, mình nghiêng về **{preferred.Ten}** vì dễ đi và chi phí dùng lâu dài dễ chịu hơn.";
 
             if (wantsFuelSaving)
-                return $"Nếu ưu tiên **tiết kiệm xăng**, mình nghiêng về **{preferred.Ten}**.";
+                return $"Chốt lại: nếu ưu tiên **tiết kiệm xăng**, mình nghiêng về **{preferred.Ten}**.";
 
             if (wantsEasy)
-                return $"Nếu ưu tiên **dễ điều khiển / dễ chống chân**, mình nghiêng về **{preferred.Ten}**.";
+                return $"Chốt lại: nếu ưu tiên **dễ điều khiển / dễ chống chân**, mình nghiêng về **{preferred.Ten}**.";
 
             if (wantsStorage)
-                return $"Nếu ưu tiên **cốp rộng và tiện mang đồ**, mình nghiêng về **{preferred.Ten}**.";
+                return $"Chốt lại: nếu ưu tiên **cốp rộng và tiện mang đồ**, mình nghiêng về **{preferred.Ten}**.";
 
             var cheaper = a.Gia <= b.Gia ? a : b;
             var higher = a.Gia <= b.Gia ? b : a;
 
-            return $"Nếu bạn cần **tiết kiệm và dễ đi hằng ngày** thì nên chọn **{cheaper.Ten}**.\n" +
+            return $"Chốt lại: nếu bạn cần **tiết kiệm và dễ đi hằng ngày** thì nên chọn **{cheaper.Ten}**.\n" +
                    $"Nếu bạn muốn **xe khỏe và đầm hơn** thì **{higher.Ten}** sẽ hợp hơn.";
+        }
+
+        private static bool ShouldCloseWithChoice(string normalizedMessage, ParsedIntent intent, string? feature)
+        {
+            var text = NormalizeText(normalizedMessage);
+
+            if (!string.IsNullOrWhiteSpace(feature))
+                return true;
+
+            if (intent.WantsLargeStorage ||
+                intent.WantsFuelSaving ||
+                intent.WantsEasyControl ||
+                intent.NeedsLowSeat ||
+                intent.ForWork ||
+                intent.ForSchool ||
+                intent.PrefersFemaleStyle ||
+                intent.PrefersMaleStyle)
+            {
+                return true;
+            }
+
+            return ContainsAny(
+                text,
+                "nen chon",
+                "nen mua",
+                "chon xe nao",
+                "chon mau nao",
+                "xe nao nen chon",
+                "mau nao nen chon",
+                "cai nao",
+                "xe nao",
+                "mau nao",
+                "con nao",
+                "tot hon",
+                "on hon",
+                "hop hon",
+                "nhinh hon");
+        }
+
+        private static ProductSummaryDto PickBestByComparisonFeature(
+            IEnumerable<ProductSummaryDto> products,
+            string feature)
+        {
+            return products
+                .OrderByDescending(x => ScoreProductForComparisonFeature(x, feature))
+                .ThenBy(x => x.Gia > 0 ? x.Gia : decimal.MaxValue)
+                .First();
+        }
+
+        private static int ScoreProductForComparisonFeature(ProductSummaryDto product, string feature)
+        {
+            var name = product.Ten ?? string.Empty;
+            var category = NormalizeText(product.Loai ?? string.Empty);
+            var normalizedFeature = NormalizeText(feature);
+
+            return normalizedFeature switch
+            {
+                "storage" => ScoreStorage(product, name, category),
+                "fuel saving" => ScoreFuelSaving(product, name),
+                "low seat" => ScoreLowSeat(product, name),
+                "female fit" => ScoreFemaleFit(product, name, category),
+                "work fit" => ScoreWorkFit(product, name),
+                "school fit" => ScoreSchoolFit(product, name),
+                "design fit" => ScoreDesignFit(product, name),
+                _ => ScoreGeneral(product, name)
+            };
+        }
+
+        private static int ScoreStorage(ProductSummaryDto product, string name, string category)
+        {
+            var score = 0;
+            if (ContainsAny(name, "Lead", "Freego", "Grande")) score += 40;
+            if (ContainsAny(name, "Air Blade", "Latte", "Address", "PCX")) score += 30;
+            if (category.Contains("ga")) score += 8;
+            if (product.Gia <= 45_000_000m) score += 4;
+            return score;
+        }
+
+        private static int ScoreFuelSaving(ProductSummaryDto product, string name)
+        {
+            var score = 0;
+            if (ContainsAny(name, "Wave", "Sirius", "Future", "Vision", "Janus")) score += 36;
+            if (product.Gia <= 40_000_000m) score += 6;
+            return score;
+        }
+
+        private static int ScoreLowSeat(ProductSummaryDto product, string name)
+        {
+            var score = 0;
+            if (ContainsAny(name, "Vision", "Janus", "Latte", "Zip", "Attila", "Shark")) score += 36;
+            if (ContainsAny(name, "Winner", "Exciter", "SH", "PCX")) score -= 14;
+            if (product.Gia <= 40_000_000m) score += 4;
+            return score;
+        }
+
+        private static int ScoreFemaleFit(ProductSummaryDto product, string name, string category)
+        {
+            var score = 0;
+            if (ContainsAny(name, "Vision", "Latte", "Grande", "Janus", "Zip", "Attila", "Shark")) score += 36;
+            if (ContainsAny(name, "Winner", "Exciter", "Raider")) score -= 30;
+            if (category.Contains("ga")) score += 8;
+            if (product.Gia <= 45_000_000m) score += 4;
+            return score;
+        }
+
+        private static int ScoreWorkFit(ProductSummaryDto product, string name)
+        {
+            var score = 0;
+            if (ContainsAny(name, "Air Blade", "Freego", "Future", "Vision", "Lead", "Wave")) score += 34;
+            if (ContainsAny(name, "SH", "PCX")) score -= 8;
+            if (product.Gia <= 50_000_000m) score += 5;
+            return score;
+        }
+
+        private static int ScoreSchoolFit(ProductSummaryDto product, string name)
+        {
+            var score = 0;
+            if (ContainsAny(name, "Vision", "Wave", "Sirius", "Janus", "Zip")) score += 36;
+            if (product.Gia <= 35_000_000m) score += 12;
+            if (product.Gia >= 50_000_000m) score -= 18;
+            return score;
+        }
+
+        private static int ScoreDesignFit(ProductSummaryDto product, string name)
+        {
+            var score = 0;
+            if (ContainsAny(name, "Latte", "Grande", "Janus", "Zip", "Attila", "Vespa", "Liberty")) score += 34;
+            if (ContainsAny(name, "Vision", "Air Blade", "Freego")) score += 18;
+            if (product.Gia <= 50_000_000m) score += 3;
+            return score;
+        }
+
+        private static int ScoreGeneral(ProductSummaryDto product, string name)
+        {
+            var score = 0;
+            if (ContainsAny(name, "Vision", "Janus", "Wave", "Sirius", "Future", "Air Blade", "Freego", "Lead")) score += 20;
+            if (product.Gia <= 45_000_000m) score += 8;
+            return score;
+        }
+
+        private static string GetComparisonFeatureLabel(string feature)
+        {
+            return NormalizeText(feature) switch
+            {
+                "storage" => "cốp rộng / tiện mang đồ",
+                "fuel saving" => "tiết kiệm xăng",
+                "low seat" => "dễ chống chân / dễ kiểm soát",
+                "female fit" => "dễ đi và hợp nữ hơn",
+                "work fit" => "đi làm hằng ngày",
+                "school fit" => "đi học / sinh viên",
+                "design fit" => "kiểu dáng / độ thanh lịch",
+                _ => "nhu cầu sử dụng tổng thể"
+            };
+        }
+
+        private static string BuildFeatureChoiceReason(ProductSummaryDto product, string feature)
+        {
+            return NormalizeText(feature) switch
+            {
+                "storage" => "mẫu này nổi bật hơn về tính tiện dụng và khả năng mang đồ",
+                "fuel saving" => "mẫu này thiên về chi phí sử dụng dễ chịu và đi hằng ngày kinh tế hơn",
+                "low seat" => "mẫu này gọn và dễ kiểm soát hơn khi đi phố hoặc dừng đèn đỏ",
+                "female fit" => "mẫu này có dáng dễ làm quen và hợp nhu cầu di chuyển nhẹ nhàng hơn",
+                "work fit" => "mẫu này cân bằng hơn giữa độ thực dụng, tiện ích và chi phí dùng hằng ngày",
+                "school fit" => "mẫu này dễ đi và chi phí sở hữu dễ chịu hơn",
+                "design fit" => "mẫu này có lợi thế hơn về cảm giác thanh lịch và dễ hợp gu",
+                _ => $"mẫu này cân bằng hơn trong nhóm đang so sánh"
+            };
         }
         private static ProductSummaryDto PickBetterByProfile(
     ProductSummaryDto a,
@@ -1070,12 +1354,14 @@ namespace Chatbot.API.Services
             if (first.Gia == second.Gia)
             {
                 lines.Add($"Về **giá** thì hai mẫu đang ngang nhau, cùng ở mức {first.Gia:N0} VNĐ.");
+                lines.Add($"Chốt lại: nếu chỉ xét **giá**, hai mẫu ngang nhau; nên ưu tiên mẫu hợp hơn với nhu cầu sử dụng thực tế.");
                 return string.Join("\n", lines).Trim();
             }
 
             var cheaper = first.Gia < second.Gia ? first : second;
             var higher = first.Gia < second.Gia ? second : first;
             lines.Add($"Nếu xét riêng về **giá** thì **{cheaper.Ten}** mềm hơn với mức {cheaper.Gia:N0} VNĐ; còn **{higher.Ten}** đang ở mức {higher.Gia:N0} VNĐ.");
+            lines.Add($"Chốt lại: nếu tiêu chí chính là **giá mềm**, nên ưu tiên **{cheaper.Ten}** hơn.");
             return string.Join("\n", lines).Trim();
         }
 

@@ -100,6 +100,7 @@ namespace Chatbot.API.Services
             ParseStyles(text, result);
             ParseMentionedProducts(text, result);
             ParseComparisonFeature(text, result);
+            ParseProductCountSignals(text, result);
 
             ResolveBrandAndCategoryConflicts(result);
             ParseRecommendationContextSignals(text, result);
@@ -414,7 +415,19 @@ namespace Chatbot.API.Services
 
             if (hasMentionedProduct &&
                 result.MentionedProducts.Count == 1 &&
-                !ContainsAny(text, "tu van", "goi y", "phu hop", "nen mua", "xe nao", "so sanh"))
+                ContainsAny(text, "tu van", "goi y", "phu hop", "nen mua"))
+            {
+                result.IsDirectProductLookup = true;
+                result.LookupTargetType = "product";
+                result.LookupField = "detail";
+                result.IntentType = "product_lookup";
+                result.HasDeterministicProductIntent = true;
+                return;
+            }
+
+            if (hasMentionedProduct &&
+                result.MentionedProducts.Count == 1 &&
+                !ContainsAny(text, "xe nao", "so sanh"))
             {
                 result.IsDirectProductLookup = true;
                 result.LookupTargetType = "product";
@@ -463,6 +476,14 @@ namespace Chatbot.API.Services
                 result.IsBrandSwitch = true;
                 result.IsFollowUp = true;
                 result.FollowUpType = "switch_brand";
+                result.HasDeterministicProductIntent = true;
+                return;
+            }
+
+            if (result.IsProductCountQuery)
+            {
+                result.IntentType = "product_search";
+                result.IsProductSearch = true;
                 result.HasDeterministicProductIntent = true;
                 return;
             }
@@ -899,6 +920,57 @@ namespace Chatbot.API.Services
             }
 
             result.RouteFlow = ChatFlowType.Unknown;
+        }
+
+        private static void ParseProductCountSignals(string text, ParsedIntent result)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return;
+
+            bool mentionsShopInventory =
+                ContainsAny(text, "shop", "cua hang", "ben minh", "ben shop", "hien co", "dang co") ||
+                !string.IsNullOrWhiteSpace(result.Brand) ||
+                !string.IsNullOrWhiteSpace(result.Category);
+
+            bool asksBrandListOrCount =
+                ContainsAny(text,
+                    "bao nhieu hang",
+                    "may hang",
+                    "nhung hang",
+                    "hang gi",
+                    "hang nao",
+                    "co hang nao",
+                    "co nhung hang nao",
+                    "co nhung hang gi",
+                    "cac hang",
+                    "danh sach hang");
+
+            bool asksProductCount =
+                ContainsAny(text,
+                    "bao nhieu xe",
+                    "may xe",
+                    "bao nhieu mau",
+                    "may mau",
+                    "so luong xe",
+                    "tong so xe",
+                    "co bao nhieu",
+                    "dang co bao nhieu",
+                    "hien co bao nhieu");
+
+            if (!mentionsShopInventory && !asksBrandListOrCount)
+                return;
+
+            if (!asksBrandListOrCount && !asksProductCount)
+                return;
+
+            if (result.MentionedProducts.Count > 0)
+                return;
+
+            result.IsProductCountQuery = true;
+            result.IsProductSearch = true;
+            result.LookupField = null;
+            result.LookupTargetType = "catalog_count";
+            result.HasDeterministicProductIntent = true;
         }
 
         private static void ResolveBrandAndCategoryConflicts(ParsedIntent result)

@@ -188,14 +188,7 @@ namespace Chatbot.API.Services
                         ranked.Add(item);
                 }
             }
-            if (LooksLikeUsageOnlyRequest(effectiveIntent, profile))
-            {
-                ranked = ranked.Take(3).ToList();
-            }
-            else
-            {
-                ranked = ranked.Take(3).ToList();
-            }
+            ranked = ranked.Take(5).ToList();
 
             if (ranked.Count == 0)
             {
@@ -213,10 +206,6 @@ namespace Chatbot.API.Services
             }
 
             await _conversationPreferenceService.SetBaseRecommendedProductsAsync(conversationId, ranked);
-            await _conversationPreferenceService.UpdateCurrentRecommendedProductsAsync(
-                conversationId,
-                ranked,
-                BuildRecommendationReasonTag(effectiveIntent));
 
             var breakdownMap = scored.ToDictionary(x => x.Product.Id, x => x.Breakdown);
 
@@ -256,11 +245,18 @@ namespace Chatbot.API.Services
     });
 
             var reply = await RewriteIfEnabledAsync(normalizedMessage, draftReply);
+            var visibleRanked = ChatProductCardMapper.FilterMentionedInReply(ranked, reply, 5);
+
+            await _conversationPreferenceService.UpdateCurrentRecommendedProductsAsync(
+                conversationId,
+                visibleRanked,
+                BuildRecommendationReasonTag(effectiveIntent));
 
             _logger.LogInformation(
-                "Recommendation final result. ConversationId={ConversationId}, FinalProductCount={FinalProductCount}, Brand={Brand}, Category={Category}, MinPrice={MinPrice}, MaxPrice={MaxPrice}",
+                "Recommendation final result. ConversationId={ConversationId}, FinalProductCount={FinalProductCount}, VisibleProductCount={VisibleProductCount}, Brand={Brand}, Category={Category}, MinPrice={MinPrice}, MaxPrice={MaxPrice}",
                 conversationId,
                 ranked.Count,
+                visibleRanked.Count,
                 requestedBrand,
                 effectiveCategory,
                 minPrice,
@@ -273,7 +269,7 @@ namespace Chatbot.API.Services
                 UsedAI = false,
                 UsedTool = ToolNames.GetProductsByFilters,
                 Reply = reply,
-                Products = ChatProductCardMapper.MapMany(ranked, 3)
+                Products = ChatProductCardMapper.MapMany(visibleRanked, 5)
             };
         }
 
@@ -301,7 +297,7 @@ namespace Chatbot.API.Services
             bool currentTurnHasBrand = ContainsAny(text,
                 "honda", "yamaha", "suzuki", "sym", "piaggio");
 
-            effective.Brand = shouldIgnoreOldProfile || (currentTurnHasCategory && !currentTurnHasBrand)
+            effective.Brand = shouldIgnoreOldProfile
                 ? effective.Brand
                 : FirstNonEmpty(effective.Brand, profile.PreferredBrand);
 
