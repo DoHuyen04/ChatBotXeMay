@@ -20,6 +20,7 @@ namespace Chatbot.API.Services
         private readonly IClarificationStateService _clarificationStateService;
         private readonly IQueryNormalizationService _queryNormalizationService;
         private readonly IConversationPreferenceService _conversationPreferenceService;
+        private readonly ISemanticParserService _semanticParserService;
         private readonly IPriceIntentParser _priceIntentParser;
         private readonly IIntentParserService _intentParserService;
         private readonly ILLMIntentUnderstandingService _llmIntentUnderstandingService;
@@ -31,17 +32,20 @@ namespace Chatbot.API.Services
         private readonly ICompareService _compareService;
         private readonly IOpenAIService _openAIService;
         private readonly IRecommendationFlowService _recommendationFlowService;
+        private readonly IServiceInfoFlowService _serviceInfoFlowService;
         private readonly IOrderLookupFlowService _orderLookupFlowService;
         private readonly IConversationStateService _conversationStateService;
         private readonly ITurnContextBuilder _turnContextBuilder;
         private readonly IRecommendationFollowUpService _recommendationFollowUpService;
         private readonly IRagService _ragService;
         private readonly IIntentRecoveryService _intentRecoveryService;
+        
         public ChatFlowOrchestrator(
     ILogger<ChatFlowOrchestrator> logger,
     IClarificationStateService clarificationStateService,
     IQueryNormalizationService queryNormalizationService,
     IConversationPreferenceService conversationPreferenceService,
+    ISemanticParserService semanticParserService,
     IPriceIntentParser priceIntentParser,
     IIntentParserService intentParserService,
     ILLMIntentUnderstandingService llmIntentUnderstandingService,
@@ -52,6 +56,7 @@ namespace Chatbot.API.Services
     IRefinementService refinementService,
     ICompareService compareService,
     IRecommendationFlowService recommendationFlowService,
+    IServiceInfoFlowService serviceInfoFlowService,
     IOrderLookupFlowService orderLookupFlowService,
     IOpenAIService openAIService,
     IConversationStateService conversationStateService,
@@ -64,6 +69,7 @@ namespace Chatbot.API.Services
             _clarificationStateService = clarificationStateService;
             _queryNormalizationService = queryNormalizationService;
             _conversationPreferenceService = conversationPreferenceService;
+            _semanticParserService = semanticParserService;
             _priceIntentParser = priceIntentParser;
             _intentParserService = intentParserService;
             _llmIntentUnderstandingService = llmIntentUnderstandingService;
@@ -74,6 +80,7 @@ namespace Chatbot.API.Services
             _refinementService = refinementService;
             _compareService = compareService;
             _recommendationFlowService = recommendationFlowService;
+            _serviceInfoFlowService = serviceInfoFlowService;
             _orderLookupFlowService = orderLookupFlowService;
             _openAIService = openAIService;
             _conversationStateService = conversationStateService;
@@ -194,7 +201,6 @@ namespace Chatbot.API.Services
                     IntentType = "clarification",
                     IsFollowUp = true
                 };
-
                 return new ChatOrchestrationContext
                 {
                     Request = request,
@@ -218,7 +224,9 @@ namespace Chatbot.API.Services
                     }
                 };
             }
+            var semanticResult = await _semanticParserService.ParseAsync(originalMessage, existingProfile);
             var parsedIntent = await ParseIntentAsync(normalizedMessage, existingProfile);
+            ApplySemanticPolicyUnderstanding(parsedIntent, semanticResult);
 
             _intentRecoveryService.Recover(
                 normalizedMessage,
@@ -305,6 +313,8 @@ namespace Chatbot.API.Services
      state);
 
             var effectiveIntent = turnContext.EffectiveIntent ?? parsedIntent;
+            ApplySemanticPolicyUnderstanding(effectiveIntent, semanticResult);
+
             if (IsBudgetExpansionIntent(parsedIntent))
             {
                 effectiveIntent = parsedIntent.Clone();
@@ -389,8 +399,7 @@ namespace Chatbot.API.Services
 
                 ClearCompareContextIfNeeded(existingProfile);
             }
-            if (!IsStrongStandaloneIntent(effectiveIntent) &&
-    MessageAsksForCheaperOption(normalizedMessage))
+            if (MessageAsksForCheaperOption(normalizedMessage))
             {
                 effectiveIntent.IntentType = "refine";
                 effectiveIntent.IsFollowUp = true;
@@ -484,6 +493,44 @@ namespace Chatbot.API.Services
                 mergedProfile.PreferredBrand = null;
                 effectiveIntent.Brand = null;
             }
+
+            finalRouting = ApplyRoutingBiasFromTurnContext(
+    finalRouting,
+    turnContext,
+    effectiveIntent,
+    mergedProfile);
+            finalRouting = ForceExitCompareContextForRecommendationFollowUp(
+    normalizedMessage,
+    effectiveIntent,
+    mergedProfile,
+    finalRouting);
+
+            // finalRouting = await ApplyContextualClassifierAsync(
+            //     conversationId,
+            //     normalizedMessage,
+            //     effectiveIntent,
+            //     mergedProfile,
+            //     finalRouting);
+
+            if (IsPolicyOrServiceIntent(effectiveIntent))
+            {
+                finalRouting.FlowType = string.Equals(effectiveIntent.IntentType, ChatFlowType.PolicyInfo, StringComparison.OrdinalIgnoreCase)
+                    ? ChatFlowType.PolicyInfo
+                    : ChatFlowType.ServiceInfo;
+                finalRouting.ShouldUseDeterministicFlow = true;
+                finalRouting.ShouldUseAiFallback = false;
+                finalRouting.ShouldUseRag = true;
+                finalRouting.Reason = "semantic_policy_service_guard";
+            }
+
+            var semanticQuery = BuildRagSemanticQuery(
+                normalizedMessage,
+                effectiveIntent,
+                existingProfile,
+                semanticResult);
+
+            await _conversationPreferenceService.SetSemanticContextAsync(conversationId, semanticResult);
+
             LogContextSummary(
                 conversationId,
                 parsedIntent,
@@ -498,6 +545,7 @@ namespace Chatbot.API.Services
                 ConversationId = conversationId,
                 OriginalMessage = originalMessage,
                 NormalizedMessage = normalizedMessage,
+                SemanticQuery = semanticQuery,
                 ExistingProfile = mergedProfile,
                 State = state,
                 ParsedIntent = parsedIntent,
@@ -620,7 +668,8 @@ namespace Chatbot.API.Services
                     EffectivePrompt = BuildFallbackPrompt(
                         context.NormalizedMessage,
                         context.ExistingProfile),
-                    Channel = "web"
+                    Channel = context.Request?.Channel ?? "web",
+                    UserId = context.Request?.UserId
                 });
 
                 if (aiResponse != null && aiResponse.Success && !string.IsNullOrWhiteSpace(aiResponse.Reply))
@@ -775,15 +824,28 @@ RAG context:
                 };
             }
 
-            if (LooksLikeHumanSupportOrAfterSalesRequest(context.NormalizedMessage) &&
-    !LooksLikeInformationalPolicyQuestion(context.NormalizedMessage))
+            if (string.Equals(flowType, ChatFlowType.ServiceInfo, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(flowType, ChatFlowType.PolicyInfo, StringComparison.OrdinalIgnoreCase))
+            {
+                return await _serviceInfoFlowService.HandleAsync(
+                    context.Request,
+                    context.ConversationId,
+                    context.NormalizedMessage,
+                    context.SemanticQuery,
+                    context.OriginalMessage,
+                    context.EffectiveIntent,
+                    context.ExistingProfile);
+            }
+
+            if (HumanSupportHelper.LooksLikeHumanSupportOrAfterSalesRequest(context.NormalizedMessage) &&
+                !LooksLikeInformationalPolicyQuestion(context.NormalizedMessage))
             {
                 return new ChatResponse
                 {
                     Success = true,
                     UsedAI = false,
                     ConversationId = context.ConversationId,
-                    Reply = BuildHumanSupportReply(context.NormalizedMessage)
+                    Reply = HumanSupportHelper.BuildReply(context.NormalizedMessage, context.Request.Channel)
                 };
             }
 
@@ -982,6 +1044,175 @@ Không bịa thông tin tồn kho, giá hay đơn hàng nếu không chắc.
 {profileSummary}
 
 Tin nhắn người dùng: {normalizedMessage}";
+        }
+
+        private static void ApplySemanticPolicyUnderstanding(
+            ParsedIntent intent,
+            SemanticResult? semanticResult)
+        {
+            if (intent == null || semanticResult == null || semanticResult.IsFallback)
+                return;
+
+            if (!IsPolicyOrServiceIntent(semanticResult.Intent))
+                return;
+
+            intent.IntentType = semanticResult.Intent;
+            intent.RouteFlow = semanticResult.Intent;
+            intent.IsProductSearch = false;
+            intent.IsOpenRecommendation = false;
+            intent.IsDirectProductLookup = false;
+            intent.HasDeterministicProductIntent = false;
+            intent.IsFollowUp = false;
+
+            if (!string.IsNullOrWhiteSpace(semanticResult.PolicySlot))
+                intent.PolicySlot = semanticResult.PolicySlot;
+
+            if (!string.IsNullOrWhiteSpace(semanticResult.Brand))
+                intent.Brand = semanticResult.Brand;
+
+            if (!string.IsNullOrWhiteSpace(semanticResult.LookupField))
+                intent.LookupField = semanticResult.LookupField;
+
+            if (semanticResult.MentionedProducts?.Count > 0)
+            {
+                intent.MentionedProducts = semanticResult.MentionedProducts
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+        }
+
+        private static bool IsPolicyOrServiceIntent(ParsedIntent? intent)
+        {
+            return IsPolicyOrServiceIntent(intent?.IntentType) ||
+                   IsPolicyOrServiceIntent(intent?.RouteFlow);
+        }
+
+        private static bool IsPolicyOrServiceIntent(string? intentType)
+        {
+            return string.Equals(intentType, ChatFlowType.ServiceInfo, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(intentType, ChatFlowType.PolicyInfo, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string BuildRagSemanticQuery(
+            string normalizedMessage,
+            ParsedIntent? intent,
+            CustomerPreferenceProfile? profile,
+            SemanticResult? semanticResult = null)
+        {
+            var parts = new List<string>();
+
+            if (!string.IsNullOrWhiteSpace(semanticResult?.NormalizedMeaning))
+                parts.Add(semanticResult.NormalizedMeaning);
+
+            if (!string.IsNullOrWhiteSpace(semanticResult?.PolicySlot))
+                parts.Add(semanticResult.PolicySlot);
+
+            if (!string.IsNullOrWhiteSpace(intent?.PolicySlot))
+                parts.Add(intent.PolicySlot);
+
+            if (intent?.MentionedProducts != null && intent.MentionedProducts.Count > 0)
+                parts.AddRange(intent.MentionedProducts.Where(x => !string.IsNullOrWhiteSpace(x)));
+
+            var referencedProduct = ResolveReferencedProductForPolicyQuery(normalizedMessage, intent, profile);
+            if (!string.IsNullOrWhiteSpace(referencedProduct))
+                parts.Add(referencedProduct);
+
+            if (!string.IsNullOrWhiteSpace(semanticResult?.Brand))
+                parts.Add(semanticResult.Brand);
+
+            if (!string.IsNullOrWhiteSpace(intent?.Brand))
+                parts.Add(intent.Brand);
+
+            if (!string.IsNullOrWhiteSpace(intent?.LookupField))
+                parts.Add(intent.LookupField);
+
+            if (!string.IsNullOrWhiteSpace(normalizedMessage))
+                parts.Add(normalizedMessage);
+
+            var previousMeaning = profile?.LastSemanticMeaning;
+            if (!string.IsNullOrWhiteSpace(previousMeaning) &&
+                LooksLikeShortPolicyFollowUp(normalizedMessage))
+            {
+                parts.Add(previousMeaning);
+            }
+
+            return string.Join(' ', parts)
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Aggregate(new List<string>(), (acc, term) =>
+                {
+                    if (!acc.Contains(term, StringComparer.OrdinalIgnoreCase))
+                        acc.Add(term);
+                    return acc;
+                })
+                .DefaultIfEmpty(normalizedMessage ?? string.Empty)
+                .Aggregate((left, right) => $"{left} {right}")
+                .Trim();
+        }
+
+        private static bool LooksLikeShortPolicyFollowUp(string? normalizedMessage)
+        {
+            if (string.IsNullOrWhiteSpace(normalizedMessage))
+                return false;
+
+            var words = normalizedMessage
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Length;
+
+            return words <= 5;
+        }
+
+        private static string? ResolveReferencedProductForPolicyQuery(
+            string? normalizedMessage,
+            ParsedIntent? intent,
+            CustomerPreferenceProfile? profile)
+        {
+            if (intent?.MentionedProducts != null && intent.MentionedProducts.Count > 0)
+                return intent.MentionedProducts.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+
+            if (!LooksLikeProductReference(normalizedMessage) || profile == null)
+                return null;
+
+            if (!string.IsNullOrWhiteSpace(profile.LastLookupProductName))
+                return profile.LastLookupProductName;
+
+            if (!string.IsNullOrWhiteSpace(profile.LastResolvedProductName))
+                return profile.LastResolvedProductName;
+
+            if (profile.LastMentionedProducts != null && profile.LastMentionedProducts.Count > 0)
+                return profile.LastMentionedProducts.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+
+            if (profile.LastRecommendedProducts != null && profile.LastRecommendedProducts.Count > 0)
+                return profile.LastRecommendedProducts.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+
+            if (profile.CurrentRecommendedProducts != null && profile.CurrentRecommendedProducts.Count > 0)
+                return profile.CurrentRecommendedProducts.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+
+            return null;
+        }
+
+        private static bool LooksLikeProductReference(string? message)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+                return false;
+
+            var text = message.Trim().ToLowerInvariant();
+            return text.Contains("xe này") ||
+                   text.Contains("xe nay") ||
+                   text.Contains("xe đó") ||
+                   text.Contains("xe do") ||
+                   text.Contains("xe trên") ||
+                   text.Contains("xe tren") ||
+                   text.Contains("mẫu này") ||
+                   text.Contains("mau nay") ||
+                   text.Contains("mẫu đó") ||
+                   text.Contains("mau do") ||
+                   text.Contains("mẫu trên") ||
+                   text.Contains("mau tren") ||
+                   text.Contains("con này") ||
+                   text.Contains("con nay") ||
+                   text.Contains("con đó") ||
+                   text.Contains("con do");
         }
     
         private static ClarificationResolution ResolveClarificationReply(
@@ -2594,7 +2825,107 @@ turnContext.Reason,
             profile.LastComparisonFeature = null;
             profile.ActiveFlow = ChatFlowType.Recommendation;
         }
-       
+        private static FlowRoutingResult ForceExitCompareContextForRecommendationFollowUp(
+    string normalizedMessage,
+    ParsedIntent effectiveIntent,
+    CustomerPreferenceProfile profile,
+    FlowRoutingResult finalRouting)
+        {
+            if (finalRouting == null)
+                return new FlowRoutingResult();
+
+            if (profile == null)
+                return finalRouting;
+
+            if (!profile.HasActiveRecommendationContext || !profile.HasActiveCompareContext)
+                return finalRouting;
+
+            var text = NormalizeText(normalizedMessage);
+
+            bool hasExplicitCompare =
+                text.Contains("so sanh") ||
+                text.Contains("so voi") ||
+                text.Contains("khac nhau") ||
+                LooksLikeCompareCriterionFollowUp(text, profile) ||
+                (
+                    effectiveIntent.MentionedProducts != null &&
+                    effectiveIntent.MentionedProducts.Count >= 2
+                );
+
+            if (hasExplicitCompare)
+                return finalRouting;
+
+            bool looksLikeRecommendationFollowUp =
+                text.Contains("cop rong") ||
+                text.Contains("tiet kiem xang") ||
+                text.Contains("de chong chan") ||
+                text.Contains("mau khac") ||
+                text.Contains("xe khac") ||
+                text.Contains("khac di") ||
+                text.Contains("xe nao on") ||
+                text.Contains("mau nao on") ||
+                text.Contains("chon xe nao") ||
+                text.Contains("honda di") ||
+                text.Contains("yamaha di") ||
+                text.Contains("suzuki di") ||
+                text.Contains("sym di") ||
+                text.Contains("piaggio di") ||
+                !string.IsNullOrWhiteSpace(effectiveIntent.Brand);
+
+            if (!looksLikeRecommendationFollowUp)
+                return finalRouting;
+
+            ClearCompareContextIfNeeded(profile);
+
+            effectiveIntent.IsDirectCompare = false;
+            effectiveIntent.IsFollowUp = true;
+
+            if (text.Contains("mau khac") || text.Contains("xe khac") || text.Contains("khac di"))
+                effectiveIntent.ComparisonFeature = "alternative";
+
+            if (text.Contains("xe nao on") || text.Contains("mau nao on") || text.Contains("chon xe nao"))
+                effectiveIntent.ComparisonFeature = "decide_best";
+
+            if (text.Contains("cop rong"))
+            {
+                effectiveIntent.WantsLargeStorage = true;
+                effectiveIntent.ComparisonFeature = "storage";
+            }
+
+            return new FlowRoutingResult
+            {
+                FlowType = ChatFlowType.Refinement,
+                Reason = "force_exit_compare_context_for_recommendation_followup",
+                ShouldUseAiFallback = false
+            };
+        }
+        private static bool LooksLikeCompareCriterionFollowUp(string normalizedText, CustomerPreferenceProfile profile)
+        {
+            if (profile == null ||
+                !profile.HasActiveCompareContext ||
+                profile.LastComparedProducts == null ||
+                profile.LastComparedProducts.Count < 2)
+            {
+                return false;
+            }
+
+            var text = NormalizeText(normalizedText);
+
+            return text.Contains("tiet kiem xang") ||
+                   text.Contains("hao xang") ||
+                   text.Contains("cop rong") ||
+                   text.Contains("de chong chan") ||
+                   text.Contains("de di") ||
+                   text.Contains("di lam") ||
+                   text.Contains("di hoc") ||
+                   text.Contains("chon xe nao") ||
+                   text.Contains("nen chon") ||
+                   text.Contains("xe nao") ||
+                   text.Contains("mau nao") ||
+                   text.Contains("tot hon") ||
+                   text.Contains("on hon") ||
+                   text.Contains("hop hon");
+        }
         private static string NormalizeText(string? value)
         {
             if (string.IsNullOrWhiteSpace(value))
@@ -3037,6 +3368,384 @@ turnContext.Reason,
                     }
                 }
             }
+        }
+        private static FlowRoutingResult ApplyRoutingBiasFromTurnContext(
+    FlowRoutingResult finalRouting,
+    TurnContextBuildResult turnContext,
+    ParsedIntent effectiveIntent,
+    CustomerPreferenceProfile mergedProfile)
+        {
+            if (finalRouting == null)
+                return new FlowRoutingResult();
+
+            if (turnContext == null)
+                return finalRouting;
+
+            if (string.Equals(turnContext.GoalContinuity, "refine", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.Equals(finalRouting.FlowType, ChatFlowType.Unknown, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(finalRouting.FlowType, ChatFlowType.ProductSearch, StringComparison.OrdinalIgnoreCase))
+                {
+                    finalRouting.FlowType = ChatFlowType.Refinement;
+                    finalRouting.Reason = "turn_context_refine_bias";
+                    finalRouting.ShouldUseAiFallback = false;
+                    return finalRouting;
+                }
+            }
+
+            if (string.Equals(turnContext.GoalContinuity, "continue", StringComparison.OrdinalIgnoreCase))
+            {
+                bool hasCurrentTurnDomainSignal =
+                    effectiveIntent.IsDirectProductLookup ||
+                    effectiveIntent.IsProductSearch ||
+                    effectiveIntent.IsOpenRecommendation ||
+                    effectiveIntent.IsDirectCompare ||
+                    effectiveIntent.IsOrderLookup ||
+                    !string.IsNullOrWhiteSpace(effectiveIntent.Brand) ||
+                    !string.IsNullOrWhiteSpace(effectiveIntent.Category) ||
+                    !string.IsNullOrWhiteSpace(effectiveIntent.Target) ||
+                    effectiveIntent.PriceMin.HasValue ||
+                    effectiveIntent.PriceMax.HasValue ||
+                    effectiveIntent.TargetPrice.HasValue ||
+                    (effectiveIntent.MentionedProducts?.Count > 0);
+
+                if (mergedProfile.HasActiveRecommendationContext &&
+                    string.Equals(finalRouting.FlowType, ChatFlowType.Unknown, StringComparison.OrdinalIgnoreCase) &&
+                    hasCurrentTurnDomainSignal &&
+                    !effectiveIntent.IsOutOfScope &&
+                    !effectiveIntent.IsNoise &&
+                    !effectiveIntent.IsAck)
+                {
+                    finalRouting.FlowType = ChatFlowType.Recommendation;
+                    finalRouting.Reason = "turn_context_continue_bias";
+                    finalRouting.ShouldUseAiFallback = false;
+                    return finalRouting;
+                }
+            }
+
+            if (string.Equals(turnContext.GoalContinuity, "pivot", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.Equals(finalRouting.FlowType, ChatFlowType.Unknown, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (effectiveIntent.IsDirectCompare)
+                    {
+                        finalRouting.FlowType = ChatFlowType.Compare;
+                        finalRouting.Reason = "turn_context_pivot_compare_bias";
+                        finalRouting.ShouldUseAiFallback = false;
+                        return finalRouting;
+                    }
+
+                    if (effectiveIntent.IsDirectProductLookup)
+                    {
+                        finalRouting.FlowType = ChatFlowType.ProductLookup;
+                        finalRouting.Reason = "turn_context_pivot_lookup_bias";
+                        finalRouting.ShouldUseAiFallback = false;
+                        return finalRouting;
+                    }
+
+                    if (effectiveIntent.IsProductSearch)
+                    {
+                        finalRouting.FlowType = ChatFlowType.ProductSearch;
+                        finalRouting.Reason = "turn_context_pivot_search_bias";
+                        finalRouting.ShouldUseAiFallback = false;
+                        return finalRouting;
+                    }
+                }
+            }
+
+            return finalRouting;
+        }
+        private static bool ShouldUseContextualClassifier(
+            string message,
+            ParsedIntent intent,
+            CustomerPreferenceProfile profile)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+                return false;
+
+            // Nếu intent đã rõ → không cần classifier
+            if (intent.IsProductSearch ||
+                intent.IsDirectProductLookup ||
+                !string.IsNullOrWhiteSpace(intent.Brand) ||
+                !string.IsNullOrWhiteSpace(intent.Category))
+            {
+                return false;
+            }
+
+            // Nếu đang có context → nên dùng
+            if (profile.HasActiveRecommendationContext ||
+                profile.HasActiveCompareContext)
+            {
+                return true;
+            }
+
+            // Follow-up thường mơ hồ
+            if (intent.IsFollowUp)
+                return true;
+
+            var text = NormalizeText(message);
+
+            return text.Contains("con nao tot") ||
+                text.Contains("nen chon gi") ||
+                text.Contains("loai nao") ||
+                text.Contains("so sanh") ||
+                text.Contains("khac nhau");
+        }
+    //     private async Task<FlowRoutingResult> ApplyContextualClassifierAsync(
+    //         string conversationId,
+    //         string normalizedMessage,
+    //         ParsedIntent effectiveIntent,
+    //         CustomerPreferenceProfile profile,
+    //         FlowRoutingResult finalRouting)
+    //     {
+    //         if ((effectiveIntent.IsDirectProductLookup || !string.IsNullOrWhiteSpace(effectiveIntent.LookupField)) &&
+    //         effectiveIntent.MentionedProducts != null &&
+    //         effectiveIntent.MentionedProducts.Count > 0)
+    //         {
+    //             return new FlowRoutingResult
+    //             {
+    //                 FlowType = ChatFlowType.ProductLookup,
+    //                 Reason = "explicit_product_lookup_guard",
+    //                 ShouldUseAiFallback = false
+    //             };
+    //         }
+    //         _logger.LogWarning(
+    // "CONTEXTUAL CLASSIFIER CHECK => Message={Message}, ShouldUse={ShouldUse}, ActiveRec={ActiveRec}, ActiveCompare={ActiveCompare}",
+    // normalizedMessage,
+    // ShouldUseContextualClassifier(normalizedMessage, effectiveIntent, profile),
+    // profile.HasActiveRecommendationContext,
+    // profile.HasActiveCompareContext);
+
+    //         if (string.Equals(finalRouting.FlowType, ChatFlowType.Compare, StringComparison.OrdinalIgnoreCase))
+    //             return finalRouting;
+
+    //         if (!ShouldUseContextualClassifier(normalizedMessage, effectiveIntent, profile))
+    //             return finalRouting;
+
+    //         var decision = await _contextualIntentClassifier.ClassifyAsync(
+    //  normalizedMessage,
+    //  effectiveIntent,
+    //  profile);
+
+    //         if (decision == null || decision.Confidence < 0.70)
+    //         {
+    //             var fallbackRouting = TryBuildDeterministicContextualFallback(
+    //                 normalizedMessage,
+    //                 effectiveIntent,
+    //                 profile,
+    //                 finalRouting);
+
+    //             return fallbackRouting ?? finalRouting;
+    //         }
+    //         _logger.LogInformation(
+    //             "Contextual classifier decision. ConversationId={ConversationId}, Flow={Flow}, Action={Action}, Confidence={Confidence}, Reason={Reason}",
+    //             conversationId,
+    //             decision.Flow,
+    //             decision.Action,
+    //             decision.Confidence,
+    //             decision.Reason);
+
+    //         ApplyContextualDecisionToIntent(effectiveIntent, decision);
+
+    //         if (string.Equals(decision.Flow, "refinement", StringComparison.OrdinalIgnoreCase))
+    //         {
+    //             ClearCompareContextIfNeeded(profile);
+    //             if (string.Equals(decision.Action, "switch_brand", StringComparison.OrdinalIgnoreCase))
+    //             {
+    //                 var text = NormalizeText(normalizedMessage);
+
+    //                 bool messageMentionsFeature =
+    //                     text.Contains("cop rong") ||
+    //                     text.Contains("tiet kiem xang") ||
+    //                     text.Contains("de chong chan") ||
+    //                     text.Contains("yen thap") ||
+    //                     text.Contains("de di");
+
+    //                 bool isStrongDirectionChange =
+    //                     text.Contains("honda") ||
+    //                     text.Contains("yamaha") ||
+    //                     text.Contains("suzuki") ||
+    //                     text.Contains("sym") ||
+    //                     text.Contains("piaggio");
+    //                 bool shouldKeepFeature =
+    //                     messageMentionsFeature
+    //                     || (!isStrongDirectionChange && decision.ShouldKeepPreviousFeature == true);
+
+    //                 if (!shouldKeepFeature)
+    //                 {
+    //                     profile.WantsLargeStorage = false;
+    //                     profile.WantsFuelSaving = false;
+    //                     profile.NeedsLowSeat = false;
+    //                     profile.WantsEasyControl = false;
+
+    //                     effectiveIntent.WantsLargeStorage = false;
+    //                     effectiveIntent.WantsFuelSaving = false;
+    //                     effectiveIntent.NeedsLowSeat = false;
+    //                     effectiveIntent.WantsEasyControl = false;
+    //                     effectiveIntent.ComparisonFeature = null;
+    //                 }
+    //             }
+    //             return new FlowRoutingResult
+    //             {
+    //                 FlowType = ChatFlowType.Refinement,
+    //                 Reason = $"ContextualLLM:{decision.Action}",
+    //                 ShouldUseAiFallback = false
+    //             };
+    //         }
+
+    //         if (string.Equals(decision.Flow, "compare", StringComparison.OrdinalIgnoreCase))
+    //         {
+    //             return new FlowRoutingResult
+    //             {
+    //                 FlowType = ChatFlowType.Compare,
+    //                 Reason = $"ContextualLLM:{decision.Action}",
+    //                 ShouldUseAiFallback = false
+    //             };
+    //         }
+
+    //         if (string.Equals(decision.Flow, "recommendation", StringComparison.OrdinalIgnoreCase))
+    //         {
+    //             ClearCompareContextIfNeeded(profile);
+
+    //             return new FlowRoutingResult
+    //             {
+    //                 FlowType = ChatFlowType.Recommendation,
+    //                 Reason = $"ContextualLLM:{decision.Action}",
+    //                 ShouldUseAiFallback = false
+    //             };
+    //         }
+
+    //         if (string.Equals(decision.Flow, "out_of_scope", StringComparison.OrdinalIgnoreCase))
+    //         {
+    //             effectiveIntent.IsOutOfScope = true;
+
+    //             return new FlowRoutingResult
+    //             {
+    //                 FlowType = ChatFlowType.OutOfScope,
+    //                 Reason = "ContextualLLM:out_of_scope",
+    //                 ShouldUseAiFallback = false
+    //             };
+    //         }
+
+    //         return finalRouting;
+    //     }
+        private static void ApplyContextualDecisionToIntent(
+    ParsedIntent intent,
+    ContextualIntentDecision decision)
+        {
+            if (intent == null || decision == null)
+                return;
+
+            intent.IsFollowUp = true;
+
+            switch (decision.Action)
+            {
+                case "refine_feature":
+                    intent.ComparisonFeature ??= "feature";
+                    break;
+
+                case "alternative":
+                    intent.ComparisonFeature = "alternative";
+                    intent.HasExpandRecommendationSignal = true;
+                    break;
+
+                case "decide_best":
+                    intent.ComparisonFeature = "decide_best";
+                    intent.HasNarrowRefinementSignal = true;
+                    break;
+
+                case "switch_brand":
+                    intent.IsBrandSwitch = true;
+                    intent.FollowUpType = "switch_brand";
+                    intent.HasNarrowRefinementSignal = true;
+
+                    if (decision.ShouldKeepPreviousFeature == false)
+                    {
+                        intent.WantsLargeStorage = false;
+                        intent.WantsFuelSaving = false;
+                        intent.NeedsLowSeat = false;
+                        intent.WantsEasyControl = false;
+                        intent.ComparisonFeature = null;
+                    }
+
+                    break;
+                case "switch_category":
+                    intent.HasNarrowRefinementSignal = true;
+                    break;
+
+                case "compare_products":
+                    intent.IsDirectCompare = true;
+                    break;
+
+                case "out_of_scope":
+                    intent.IsOutOfScope = true;
+                    break;
+            }
+        }
+        private static FlowRoutingResult? TryBuildDeterministicContextualFallback(
+      string normalizedMessage,
+      ParsedIntent intent,
+      CustomerPreferenceProfile profile,
+      FlowRoutingResult currentRouting)
+        {
+            var text = NormalizeText(normalizedMessage);
+
+            if (profile == null || !profile.HasActiveRecommendationContext)
+                return null;
+
+            bool hasExplicitCompare =
+                text.Contains("so sanh") ||
+                text.Contains("so voi") ||
+                text.Contains("khac nhau") ||
+                intent.IsDirectCompare ||
+                string.Equals(intent.IntentType, "compare", StringComparison.OrdinalIgnoreCase);
+
+            if (hasExplicitCompare)
+                return null;
+
+            if (text.Contains("cop rong"))
+            {
+                intent.IsFollowUp = true;
+                intent.WantsLargeStorage = true;
+                intent.ComparisonFeature = "storage";
+
+                return new FlowRoutingResult
+                {
+                    FlowType = ChatFlowType.Refinement,
+                    Reason = "fallback_contextual_refine_storage",
+                    ShouldUseAiFallback = false
+                };
+            }
+
+            if (text.Contains("mau khac") || text.Contains("xe khac") || text.Contains("khac di"))
+            {
+                intent.IsFollowUp = true;
+                intent.ComparisonFeature = "alternative";
+                intent.HasExpandRecommendationSignal = true;
+
+                return new FlowRoutingResult
+                {
+                    FlowType = ChatFlowType.Refinement,
+                    Reason = "fallback_contextual_alternative",
+                    ShouldUseAiFallback = false
+                };
+            }
+
+            if (text.Contains("xe nao on") || text.Contains("mau nao on") || text.Contains("chon xe nao"))
+            {
+                intent.IsFollowUp = true;
+                intent.ComparisonFeature = "decide_best";
+                intent.HasNarrowRefinementSignal = true;
+
+                return new FlowRoutingResult
+                {
+                    FlowType = ChatFlowType.Refinement,
+                    Reason = "fallback_contextual_decide_best",
+                    ShouldUseAiFallback = false
+                };
+            }
+
+            return null;
         }
         private static bool IsResetCommand(string? message)
         {

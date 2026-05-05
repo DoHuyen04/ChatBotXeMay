@@ -98,6 +98,15 @@ namespace Chatbot.API.Services
             sb.AppendLine($"Original question: {normalizedMessage}");
             sb.AppendLine($"RAG semantic query: {semanticQuery}");
             sb.AppendLine($"Intent group: {intent.IntentType}");
+            if (!string.IsNullOrWhiteSpace(intent.PolicySlot))
+            {
+                sb.AppendLine($"Requested policy slot: {intent.PolicySlot}");
+            }
+
+            if (intent.MentionedProducts != null && intent.MentionedProducts.Count > 0)
+            {
+                sb.AppendLine($"Referenced product from conversation: {string.Join(", ", intent.MentionedProducts)}");
+            }
 
             if (!string.IsNullOrWhiteSpace(profile.LastSemanticMeaning))
             {

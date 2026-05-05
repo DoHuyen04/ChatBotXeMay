@@ -241,11 +241,11 @@ namespace Chatbot.API.Services
                 var backup = ApplyExclusions(rankedByRule, effectiveIntent, profile);
 
                 backup = EnforceFinalRecommendationGuards(
-    backup,
-    effectiveIntent,
-    profile,
-    effectiveCategory,
-    normalizedMessage);
+                backup,
+                effectiveIntent,
+                profile,
+                effectiveCategory,
+                normalizedMessage);
 
                 var strictBackup = ProductPriceFilterHelper.ApplyStrictPriceFilter(backup, effectiveIntent);
                 if (strictBackup.Count > 0)
@@ -262,14 +262,15 @@ namespace Chatbot.API.Services
                         ranked.Add(item);
                 }
             }
+
             ranked = FinalizeRecommendationRanking(
-     ranked,
-     rankedByRule,
-     effectiveIntent,
-     intent,
-     profile,
-     effectiveCategory,
-     normalizedMessage);
+            ranked,
+            rankedByRule,
+            effectiveIntent,
+            intent,
+            profile,
+            effectiveCategory,
+            normalizedMessage);
 
             if (ranked.Count == 0)
             {
@@ -301,10 +302,6 @@ namespace Chatbot.API.Services
             }
 
             await _conversationPreferenceService.SetBaseRecommendedProductsAsync(conversationId, ranked);
-            await _conversationPreferenceService.UpdateCurrentRecommendedProductsAsync(
-                conversationId,
-                ranked,
-                BuildRecommendationReasonTag(effectiveIntent));
 
             var breakdownMap = scored.ToDictionary(x => x.Product.Id, x => x.Breakdown);
 
@@ -345,11 +342,18 @@ namespace Chatbot.API.Services
     });
 
             var reply = await RewriteIfEnabledAsync(normalizedMessage, draftReply);
+            var visibleRanked = ChatProductCardMapper.FilterMentionedInReply(ranked, reply, 5);
+
+            await _conversationPreferenceService.UpdateCurrentRecommendedProductsAsync(
+                conversationId,
+                visibleRanked,
+                BuildRecommendationReasonTag(effectiveIntent));
 
             _logger.LogInformation(
-                "Recommendation final result. ConversationId={ConversationId}, FinalProductCount={FinalProductCount}, Brand={Brand}, Category={Category}, MinPrice={MinPrice}, MaxPrice={MaxPrice}",
+                "Recommendation final result. ConversationId={ConversationId}, FinalProductCount={FinalProductCount}, VisibleProductCount={VisibleProductCount}, Brand={Brand}, Category={Category}, MinPrice={MinPrice}, MaxPrice={MaxPrice}",
                 conversationId,
                 ranked.Count,
+                visibleRanked.Count,
                 requestedBrand,
                 effectiveCategory,
                 minPrice,
@@ -362,7 +366,7 @@ namespace Chatbot.API.Services
                 UsedAI = false,
                 UsedTool = ToolNames.GetProductsByFilters,
                 Reply = reply,
-                Products = ChatProductCardMapper.MapMany(ranked, 3)
+                Products = ChatProductCardMapper.MapMany(visibleRanked, 5)
             };
         }
 
@@ -390,12 +394,14 @@ namespace Chatbot.API.Services
             bool currentTurnHasBrand = ContainsAny(text,
                 "honda", "yamaha", "suzuki", "sym", "piaggio");
 
+
             effective.Brand =
-     effective.HasFreshConsultationSignal ||
-     shouldIgnoreOldProfile ||
-     (currentTurnHasCategory && !currentTurnHasBrand)
-         ? effective.Brand
-         : FirstNonEmpty(effective.Brand, profile.PreferredBrand);
+                effective.HasFreshConsultationSignal ||
+                shouldIgnoreOldProfile ||
+                (currentTurnHasCategory && !currentTurnHasBrand)
+                    ? effective.Brand
+                    : FirstNonEmpty(effective.Brand, profile.PreferredBrand);
+
 
             effective.Category =
      effective.HasFreshConsultationSignal ||

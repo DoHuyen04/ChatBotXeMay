@@ -39,6 +39,95 @@ public class FlowDecisionServiceTests
     }
 
     [Fact]
+    public void ResolveFinalRouting_ShouldUseCompare_WhenMessageComparesRecommendationOrdinalWithNamedProduct()
+    {
+        var intent = new ParsedIntent
+        {
+            IntentType = "compare",
+            RouteFlow = ChatFlowType.Compare,
+            IsDirectCompare = true,
+            MentionedProducts = new List<string> { "Honda Wave" }
+        };
+
+        var profile = new CustomerPreferenceProfile
+        {
+            HasActiveRecommendationContext = true,
+            LastRecommendedProducts = new List<string> { "Honda PCX", "Honda SH 150i", "Honda CBR 150R" },
+            BaseRecommendedProducts = new List<string> { "Honda PCX", "Honda SH 150i", "Honda CBR 150R" }
+        };
+
+        var baseRouting = new FlowRoutingResult { FlowType = ChatFlowType.Recommendation };
+
+        var result = _service.ResolveFinalRouting(
+            "so sanh xe thu 2 va honda wave",
+            intent,
+            profile,
+            RecommendationContextDecision.StartFreshRecommendation,
+            baseRouting);
+
+        result.FlowType.Should().Be(ChatFlowType.Compare);
+    }
+
+    [Fact]
+    public void ResolveFinalRouting_ShouldUseCompare_WhenMessageComparesFirstAndLastRecommendationProducts()
+    {
+        var intent = new ParsedIntent
+        {
+            IntentType = "compare",
+            RouteFlow = ChatFlowType.Compare,
+            IsDirectCompare = true
+        };
+
+        var profile = new CustomerPreferenceProfile
+        {
+            HasActiveRecommendationContext = true,
+            LastRecommendedProducts = new List<string> { "Honda PCX", "Honda SH 150i", "Honda Cub 125" },
+            BaseRecommendedProducts = new List<string> { "Honda PCX", "Honda SH 150i", "Honda Cub 125" }
+        };
+
+        var baseRouting = new FlowRoutingResult { FlowType = ChatFlowType.Recommendation };
+
+        var result = _service.ResolveFinalRouting(
+            "so sanh xe dau tien va xe cuoi",
+            intent,
+            profile,
+            RecommendationContextDecision.StartFreshRecommendation,
+            baseRouting);
+
+        result.FlowType.Should().Be(ChatFlowType.Compare);
+    }
+
+    [Fact]
+    public void ResolveFinalRouting_ShouldKeepCompare_WhenChoosingByCriterionAfterCompare()
+    {
+        var intent = new ParsedIntent
+        {
+            IntentType = "compare",
+            RouteFlow = ChatFlowType.Compare,
+            ComparisonFeature = "fuel_saving",
+            WantsFuelSaving = true,
+            MentionedProducts = new List<string> { "Honda PCX", "Honda Cub 125" }
+        };
+
+        var profile = new CustomerPreferenceProfile
+        {
+            HasActiveCompareContext = true,
+            LastComparedProducts = new List<string> { "Honda PCX", "Honda Cub 125" }
+        };
+
+        var baseRouting = new FlowRoutingResult { FlowType = ChatFlowType.Compare };
+
+        var result = _service.ResolveFinalRouting(
+            "tiet kiem xang chon xe nao",
+            intent,
+            profile,
+            RecommendationContextDecision.None,
+            baseRouting);
+
+        result.FlowType.Should().Be(ChatFlowType.Compare);
+    }
+
+    [Fact]
     public void ResolveFinalRouting_ShouldPreferRefinement_WhenRecommendationContextAndNoExplicitTwoProducts()
     {
         var intent = new ParsedIntent
@@ -165,6 +254,41 @@ public class FlowDecisionServiceTests
     }
 
     [Fact]
+    public void ResolveFinalRouting_ShouldReturnRecommendation_WhenIntentIsBrandSwitch()
+    {
+        var intent = new ParsedIntent
+        {
+            IntentType = "brand_switch",
+            IsBrandSwitch = true,
+            RouteFlow = ChatFlowType.BrandSwitch,
+            Brand = "Yamaha"
+        };
+
+        var profile = new CustomerPreferenceProfile
+        {
+            HasActiveRecommendationContext = true,
+            BaseRecommendedProducts = new List<string> { "Honda Vision", "Yamaha Latte" }
+        };
+
+        var baseRouting = new FlowRoutingResult
+        {
+            FlowType = ChatFlowType.BrandSwitch
+        };
+
+        var result = _service.ResolveFinalRouting(
+            "xe yamaha thì sao",
+            intent,
+            profile,
+            RecommendationContextDecision.None,
+            baseRouting);
+
+        result.FlowType.Should().Be(ChatFlowType.Recommendation);
+        result.ShouldUseDeterministicFlow.Should().BeTrue();
+        result.ShouldUseAiFallback.Should().BeFalse();
+        result.ShouldUseRag.Should().BeTrue();
+    }
+
+    [Fact]
     public void ResolveFinalRouting_ShouldReturnRefinement_WhenContextDecisionIsNarrowWithinCurrentSet()
     {
         var intent = new ParsedIntent
@@ -256,6 +380,38 @@ public class FlowDecisionServiceTests
 
         result.FlowType.Should().Be(ChatFlowType.ProductLookup);
         result.Reason.Should().Be("Forced by lookup follow-up");
+    }
+
+    [Fact]
+    public void ResolveFinalRouting_ShouldKeepProductLookup_WhenAdviceCriterionFollowsLookupProduct()
+    {
+        var intent = new ParsedIntent
+        {
+            IntentType = "followup",
+            IsFollowUp = true,
+            ForWork = true
+        };
+
+        var profile = new CustomerPreferenceProfile
+        {
+            LastLookupProductId = 101,
+            LastLookupProductName = "Honda Vision",
+            ActiveFlow = ChatFlowType.ProductLookup
+        };
+
+        var baseRouting = new FlowRoutingResult
+        {
+            FlowType = ChatFlowType.Unknown
+        };
+
+        var result = _service.ResolveFinalRouting(
+            "đi làm thì sao",
+            intent,
+            profile,
+            RecommendationContextDecision.None,
+            baseRouting);
+
+        result.FlowType.Should().Be(ChatFlowType.ProductLookup);
     }
 
     [Fact]

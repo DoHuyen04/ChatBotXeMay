@@ -23,10 +23,12 @@ namespace Chatbot.API.Controllers
     {
         private readonly IChatService _chatService;
         private readonly ITelegramService _telegramService;
+        private readonly IVoiceTranscriptionService _voiceTranscriptionService;
         private readonly IConversationHistoryService _historyService;
         private readonly IInputTextSanitizer _inputTextSanitizer;
         private readonly ILogger<TelegramWebhookController> _logger;
         private readonly TelegramSettings _telegramSettings;
+        private readonly TelegramVoiceOptions _telegramVoiceOptions;
         private readonly ToolApiOptions _toolApiOptions;
 
         private static readonly ConcurrentDictionary<long, DateTime> ProcessedUpdateIds = new();
@@ -55,18 +57,22 @@ namespace Chatbot.API.Controllers
         public TelegramWebhookController(
             IChatService chatService,
             ITelegramService telegramService,
+            IVoiceTranscriptionService voiceTranscriptionService,
             IConversationHistoryService historyService,
             IInputTextSanitizer inputTextSanitizer,
             ILogger<TelegramWebhookController> logger,
             IOptions<TelegramSettings> telegramSettings,
+            IOptions<TelegramVoiceOptions> telegramVoiceOptions,
             IOptions<ToolApiOptions> toolApiOptions)
         {
             _chatService = chatService;
             _telegramService = telegramService;
+            _voiceTranscriptionService = voiceTranscriptionService;
             _historyService = historyService;
             _inputTextSanitizer = inputTextSanitizer;
             _logger = logger;
             _telegramSettings = telegramSettings.Value;
+            _telegramVoiceOptions = telegramVoiceOptions.Value;
             _toolApiOptions = toolApiOptions.Value;
         }
 
@@ -107,6 +113,9 @@ namespace Chatbot.API.Controllers
 
                 var chatId = update.Message.Chat.Id;
                 var rawMessageText = update.Message.Text?.Trim();
+                var voice = update.Message.Voice;
+                var isVoiceMessage = voice != null;
+                string? transcribedVoiceText = null;
 
                 Console.WriteLine($"UpdateId: {update.UpdateId}");
                 Console.WriteLine($"ChatId: {chatId}");
@@ -114,15 +123,28 @@ namespace Chatbot.API.Controllers
 
                 if (string.IsNullOrWhiteSpace(rawMessageText))
                 {
-                    await _telegramService.SendMessageAsync(
-                        chatId,
-                        "Hiện tại mình mới hỗ trợ tin nhắn văn bản để tư vấn xe máy nhé.",
-                        TelegramKeyboardFactory.MainMenu());
+                    if (voice == null)
+                    {
+                        await _telegramService.SendMessageAsync(
+                            chatId,
+                            "Hiện tại mình hỗ trợ tin nhắn văn bản và voice ngắn để tư vấn xe máy nhé.",
+                            TelegramKeyboardFactory.MainMenu());
 
-                    swTotal.Stop();
-                    Console.WriteLine($"[TELEGRAM TIMING] empty_text => {swTotal.ElapsedMilliseconds} ms");
+                        swTotal.Stop();
+                        Console.WriteLine($"[TELEGRAM TIMING] empty_text => {swTotal.ElapsedMilliseconds} ms");
 
-                    return Ok(new { success = true });
+                        return Ok(new { success = true });
+                    }
+
+                    var voiceText = await TryTranscribeVoiceMessageAsync(chatId, voice, swTotal);
+                    if (string.IsNullOrWhiteSpace(voiceText))
+                    {
+                        return Ok(new { success = true, voice = true, transcribed = false });
+                    }
+
+                    transcribedVoiceText = voiceText.Trim();
+                    rawMessageText = transcribedVoiceText;
+                    Console.WriteLine($"VoiceTranscribedText: {transcribedVoiceText}");
                 }
 
                 var messageText = _inputTextSanitizer.Sanitize(rawMessageText);
@@ -140,7 +162,7 @@ namespace Chatbot.API.Controllers
                         "HTML");
 
                     await SaveExchangeIfNeededAsync(
-                        $"telegram_{chatId}_main",
+                        BuildTelegramConversationId(chatId),
                         chatId.ToString(),
                         messageText,
                         ChatChannelMessageHelper.FormatReply(
@@ -164,7 +186,7 @@ namespace Chatbot.API.Controllers
                     _logger.LogWarning(exTyping, "Failed to send Telegram typing action.");
                 }
 
-                var conversationId = ResolveConversationId(chatId, messageText);
+                var conversationId = BuildTelegramConversationId(chatId);
 
                 Console.WriteLine($"ResolvedConversationId: {conversationId}");
 
@@ -180,34 +202,55 @@ namespace Chatbot.API.Controllers
                 var chatResult = await _chatService.ProcessMessageAsync(chatRequest);
                 swLogic.Stop();
 
-                Console.WriteLine("=== TELEGRAM CHAT RESULT DEBUG ===");
+
+                if (isVoiceMessage &&
+                    !string.IsNullOrWhiteSpace(transcribedVoiceText) &&
+                    chatResult != null)
+                {
+                    chatResult.Reply = $"Mình nghe là: \"{transcribedVoiceText}\".\n\n{chatResult.Reply}";
+                }
+
+                Console.WriteLine("=== TELEGRAM CHAT RESULT ===");
+                Console.WriteLine("Reply: " + chatResult?.Reply);
+                Console.WriteLine("Products count: " + (chatResult?.Products?.Count ?? 0));
                 Console.WriteLine($"Success: {chatResult?.Success}");
                 Console.WriteLine($"Reply: {chatResult?.Reply}");
                 Console.WriteLine($"Error: {chatResult?.ErrorMessage}");
                 Console.WriteLine($"ConversationId: {chatResult?.ConversationId}");
                 Console.WriteLine($"Products count: {chatResult?.Products?.Count ?? 0}");
 
+                var shouldSuggestHumanSupport =
+                    HumanSupportHelper.ShouldSuggestHumanSupport(messageText, chatResult?.Reply);
+                var humanSupportUrl = shouldSuggestHumanSupport ? BuildHumanSupportUrl() : null;
+                var channelReply = shouldSuggestHumanSupport && chatResult?.Reply != null
+                    ? HumanSupportHelper.AppendTelegramSupportLink(chatResult.Reply, humanSupportUrl)
+                    : chatResult?.Reply;
+
                 var reply = ChatChannelMessageHelper.FormatReply(
-                    chatResult?.Reply,
+                    channelReply,
                     "Mình chưa có câu trả lời phù hợp. Bạn thử nói rõ hơn nhu cầu như ngân sách, giới tính hoặc loại xe nhé.");
 
                 var telegramReply = ChatChannelMessageHelper.FormatTelegramReply(
-                    chatResult?.Reply,
+                    channelReply,
                     "Mình chưa có câu trả lời phù hợp. Bạn thử nói rõ hơn nhu cầu như ngân sách, giới tính hoặc loại xe nhé.");
 
-                var mergedTelegramReply = BuildMergedTelegramReply(telegramReply, chatResult?.Products);
-                var mergedHistoryReply = BuildMergedHistoryReply(reply, chatResult?.Products);
+                var visibleProducts = BuildVisibleProductCards(chatResult?.Products, reply);
+
+                var mergedTelegramReply = BuildMergedTelegramReply(telegramReply, visibleProducts);
+                var mergedHistoryReply = BuildMergedHistoryReply(reply, visibleProducts);
 
                 if (!string.IsNullOrWhiteSpace(mergedTelegramReply))
                 {
                     await _telegramService.SendMessageAsync(
                         chatId,
                         mergedTelegramReply,
-                        TelegramKeyboardFactory.MainMenu(),
+                        shouldSuggestHumanSupport
+                            ? TelegramKeyboardFactory.HumanSupportLink(humanSupportUrl)
+                            : TelegramKeyboardFactory.MainMenu(),
                         "HTML");
                 }
 
-                await SendProductCardsAsync(chatId, chatResult?.Products);
+                await SendProductCardsAsync(chatId, visibleProducts);
 
                 await SaveExchangeIfNeededAsync(
                     conversationId,
@@ -258,17 +301,131 @@ namespace Chatbot.API.Controllers
             }
         }
 
-        private static string ResolveConversationId(long chatId, string messageText)
-        {
-            var normalized = NormalizeForIntent(messageText);
+        private static string BuildTelegramConversationId(long chatId)
+            => $"telegram_{chatId}";
 
-            if (IsExplicitProductLookup(normalized))
+        private async Task<string?> TryTranscribeVoiceMessageAsync(
+            long chatId,
+            TelegramVoice voice,
+            Stopwatch swTotal)
+        {
+            if (!_telegramVoiceOptions.Enabled)
             {
-                var lookupKey = BuildLookupKey(normalized);
-                return $"telegram_{chatId}_lookup_{lookupKey}";
+                await _telegramService.SendMessageAsync(
+                    chatId,
+                    "Hiện tại tính năng nhận voice chưa được bật. Bạn nhắn bằng chữ giúp mình nhé.",
+                    TelegramKeyboardFactory.MainMenu());
+
+                swTotal.Stop();
+                Console.WriteLine($"[TELEGRAM TIMING] voice_disabled => {swTotal.ElapsedMilliseconds} ms");
+                return null;
             }
 
-            return $"telegram_{chatId}_main";
+            if (string.IsNullOrWhiteSpace(voice.FileId))
+            {
+                await SendVoiceRetryMessageAsync(chatId);
+                return null;
+            }
+
+            if (_telegramVoiceOptions.MaxDurationSeconds > 0 &&
+                voice.Duration > _telegramVoiceOptions.MaxDurationSeconds)
+            {
+                await _telegramService.SendMessageAsync(
+                    chatId,
+                    $"Voice hơi dài rồi. Bạn gửi voice dưới {_telegramVoiceOptions.MaxDurationSeconds} giây hoặc nhắn bằng chữ giúp mình nhé.",
+                    TelegramKeyboardFactory.MainMenu());
+
+                swTotal.Stop();
+                Console.WriteLine($"[TELEGRAM TIMING] voice_too_long => {swTotal.ElapsedMilliseconds} ms");
+                return null;
+            }
+
+            if (voice.FileSize.HasValue &&
+                _telegramVoiceOptions.MaxFileSizeBytes > 0 &&
+                voice.FileSize.Value > _telegramVoiceOptions.MaxFileSizeBytes)
+            {
+                await _telegramService.SendMessageAsync(
+                    chatId,
+                    "File voice hơi lớn nên mình chưa xử lý được. Bạn gửi voice ngắn hơn hoặc nhắn bằng chữ giúp mình nhé.",
+                    TelegramKeyboardFactory.MainMenu());
+
+                swTotal.Stop();
+                Console.WriteLine($"[TELEGRAM TIMING] voice_too_large => {swTotal.ElapsedMilliseconds} ms");
+                return null;
+            }
+
+            try
+            {
+                await _telegramService.SendTypingAsync(chatId);
+            }
+            catch (Exception exTyping)
+            {
+                _logger.LogWarning(exTyping, "Failed to send Telegram typing action before voice transcription.");
+            }
+
+            try
+            {
+                _logger.LogInformation(
+                    "Telegram voice received. ChatId={ChatId}, Duration={Duration}, FileSize={FileSize}, MimeType={MimeType}",
+                    chatId,
+                    voice.Duration,
+                    voice.FileSize,
+                    voice.MimeType);
+
+                var downloaded = await _telegramService.DownloadFileAsync(
+                    voice.FileId,
+                    HttpContext.RequestAborted);
+
+                if (_telegramVoiceOptions.MaxFileSizeBytes > 0 &&
+                    downloaded.Content.Length > _telegramVoiceOptions.MaxFileSizeBytes)
+                {
+                    await _telegramService.SendMessageAsync(
+                        chatId,
+                        "File voice hơi lớn nên mình chưa xử lý được. Bạn gửi voice ngắn hơn hoặc nhắn bằng chữ giúp mình nhé.",
+                        TelegramKeyboardFactory.MainMenu());
+
+                    swTotal.Stop();
+                    Console.WriteLine($"[TELEGRAM TIMING] downloaded_voice_too_large => {swTotal.ElapsedMilliseconds} ms");
+                    return null;
+                }
+
+                var text = await _voiceTranscriptionService.TranscribeAsync(
+                    downloaded.Content,
+                    downloaded.FileName,
+                    voice.MimeType ?? downloaded.ContentType,
+                    HttpContext.RequestAborted);
+
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    await SendVoiceRetryMessageAsync(chatId);
+                    return null;
+                }
+
+                return text.Trim();
+            }
+            catch (OperationCanceledException ex)
+            {
+                _logger.LogWarning(ex, "Telegram voice transcription cancelled or timed out. ChatId={ChatId}", chatId);
+                await _telegramService.SendMessageAsync(
+                    chatId,
+                    "Mình xử lý voice hơi lâu nên bị quá thời gian. Bạn gửi voice ngắn hơn hoặc nhắn bằng chữ giúp mình nhé.",
+                    TelegramKeyboardFactory.MainMenu());
+                return null;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Telegram voice transcription failed. ChatId={ChatId}", chatId);
+                await SendVoiceRetryMessageAsync(chatId);
+                return null;
+            }
+        }
+
+        private async Task SendVoiceRetryMessageAsync(long chatId)
+        {
+            await _telegramService.SendMessageAsync(
+                chatId,
+                "Mình nghe chưa rõ lắm. Bạn gửi lại voice ngắn hơn hoặc nhắn bằng chữ giúp mình nhé.",
+                TelegramKeyboardFactory.MainMenu());
         }
 
         private static bool IsExplicitProductLookup(string normalized)
@@ -401,7 +558,7 @@ namespace Chatbot.API.Controllers
                 return reply;
             }
 
-            var visibleProducts = products.Take(5).ToList();
+            var visibleProducts = products.ToList();
             var sb = new StringBuilder();
 
             sb.AppendLine(reply.Trim());
@@ -425,11 +582,6 @@ namespace Chatbot.API.Controllers
                 }
 
                 sb.AppendLine(line);
-            }
-
-            if (products.Count > visibleProducts.Count)
-            {
-                sb.AppendLine($"... và {products.Count - visibleProducts.Count} mẫu khác.");
             }
 
             return sb.ToString().Trim();
@@ -462,7 +614,7 @@ namespace Chatbot.API.Controllers
             }
 
             var baseUrl = ResolvePublicWebBaseUrl();
-            var visibleProducts = products.Take(5).ToList();
+            var visibleProducts = products;
 
             foreach (var product in visibleProducts)
             {
@@ -517,6 +669,18 @@ namespace Chatbot.API.Controllers
             }
         }
 
+        private static List<ChatProductCard> BuildVisibleProductCards(
+            IReadOnlyCollection<ChatProductCard>? products,
+            string? reply)
+        {
+            if (products == null || products.Count == 0)
+            {
+                return new List<ChatProductCard>();
+            }
+
+            return ChatProductCardMapper.FilterMentionedCardsInReply(products, reply, 5);
+        }
+
         private static string BuildProductCardCaption(ChatProductCard product, string? productUrl)
         {
             var safeName = EscapeTelegramHtml(product.Ten);
@@ -561,12 +725,18 @@ namespace Chatbot.API.Controllers
 
         private string? BuildProductUrl(ChatProductCard product, string? resolvedBaseUrl = null)
         {
-            var apiBaseUrl = NormalizeOrigin(_telegramSettings.WebhookUrl);
+            var webBaseUrl = NormalizeOrigin(resolvedBaseUrl) ?? ResolvePublicWebBaseUrl();
 
-            if (string.IsNullOrWhiteSpace(apiBaseUrl))
+            if (!string.IsNullOrWhiteSpace(webBaseUrl))
             {
-                return null;
+                var path = BuildProductPathCandidates(product).FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(path))
+                    return $"{webBaseUrl}{path}";
             }
+
+            var apiBaseUrl = NormalizeOrigin(_telegramSettings.WebhookUrl);
+            if (string.IsNullOrWhiteSpace(apiBaseUrl))
+                return null;
 
             if (!string.IsNullOrWhiteSpace(product.Slug))
             {
@@ -581,6 +751,16 @@ namespace Chatbot.API.Controllers
 
             return null;
         }
+
+        private string? BuildHumanSupportUrl()
+        {
+            var webBaseUrl = ResolvePublicWebBaseUrl();
+
+            return string.IsNullOrWhiteSpace(webBaseUrl)
+                ? null
+                : $"{webBaseUrl}/Chat/Index";
+        }
+
         private string? ResolvePublicWebBaseUrl()
         {
             var candidates = new[]
@@ -829,6 +1009,8 @@ namespace Chatbot.API.Controllers
         public IActionResult ProductDetailRedirect([FromQuery] string? slug, [FromQuery] int? id)
         {
             var webBaseUrl = NormalizeOrigin(_telegramSettings.PublicWebBaseUrl)
+                             ?? NormalizeOrigin(_toolApiOptions.BaseUrl)
+                             ?? ExtractOriginFromUrl(_telegramSettings.WebhookUrl)
                              ?? "https://localhost:7097";
 
             if (!string.IsNullOrWhiteSpace(slug))

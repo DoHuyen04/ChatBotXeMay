@@ -10,6 +10,9 @@ namespace Chatbot.API.Models.Telegram
         [JsonPropertyName("text")]
         public string? Text { get; set; }
 
+        [JsonPropertyName("voice")]
+        public TelegramVoice? Voice { get; set; }
+
         [JsonPropertyName("chat")]
         public TelegramChat? Chat { get; set; }
 
@@ -27,5 +30,23 @@ namespace Chatbot.API.Models.Telegram
 
         [JsonPropertyName("sticker")]
         public object? Sticker { get; set; }
+    }
+
+    public class TelegramVoice
+    {
+        [JsonPropertyName("file_id")]
+        public string FileId { get; set; } = string.Empty;
+
+        [JsonPropertyName("file_unique_id")]
+        public string? FileUniqueId { get; set; }
+
+        [JsonPropertyName("duration")]
+        public int Duration { get; set; }
+
+        [JsonPropertyName("mime_type")]
+        public string? MimeType { get; set; }
+
+        [JsonPropertyName("file_size")]
+        public long? FileSize { get; set; }
     }
 }

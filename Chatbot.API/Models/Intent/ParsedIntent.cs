@@ -54,6 +54,7 @@
 
         public bool IsDirectProductLookup { get; set; }
         public bool IsProductSearch { get; set; }
+        public bool IsProductCountQuery { get; set; }
         public bool IsOpenRecommendation { get; set; }
         public bool IsDirectCompare { get; set; }
         public bool IsBrandSwitch { get; set; }
@@ -146,6 +147,7 @@
                 IsOrderLookup = IsOrderLookup,
                 IsDirectProductLookup = IsDirectProductLookup,
                 IsProductSearch = IsProductSearch,
+                IsProductCountQuery = IsProductCountQuery,
                 IsOpenRecommendation = IsOpenRecommendation,
                 IsDirectCompare = IsDirectCompare,
                 IsBrandSwitch = IsBrandSwitch,

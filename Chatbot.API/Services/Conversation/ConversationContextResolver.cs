@@ -788,10 +788,14 @@ namespace Chatbot.API.Services.Conversation
             EnsureIntentCollections(effectiveIntent);
             if (parsedIntent.ExcludedBrands.Any())
             {
-                effectiveIntent.ExcludedBrands.UnionWith(parsedIntent.ExcludedBrands);
+                var currentTurnExcludedBrands = parsedIntent.ExcludedBrands
+                    .Where(x => string.IsNullOrWhiteSpace(parsedIntent.Brand) ||
+                                !string.Equals(x, parsedIntent.Brand, StringComparison.OrdinalIgnoreCase));
+
+                effectiveIntent.ExcludedBrands.UnionWith(currentTurnExcludedBrands);
 
                 if (!string.IsNullOrWhiteSpace(effectiveIntent.Brand) &&
-                    parsedIntent.ExcludedBrands.Contains(effectiveIntent.Brand, StringComparer.OrdinalIgnoreCase))
+                    currentTurnExcludedBrands.Contains(effectiveIntent.Brand, StringComparer.OrdinalIgnoreCase))
                 {
                     effectiveIntent.Brand = null;
                 }
@@ -799,10 +803,14 @@ namespace Chatbot.API.Services.Conversation
 
             if (parsedIntent.ExcludedCategories.Any())
             {
-                effectiveIntent.ExcludedCategories.UnionWith(parsedIntent.ExcludedCategories);
+                var currentTurnExcludedCategories = parsedIntent.ExcludedCategories
+                    .Where(x => string.IsNullOrWhiteSpace(parsedIntent.Category) ||
+                                !string.Equals(x, parsedIntent.Category, StringComparison.OrdinalIgnoreCase));
+
+                effectiveIntent.ExcludedCategories.UnionWith(currentTurnExcludedCategories);
 
                 if (!string.IsNullOrWhiteSpace(effectiveIntent.Category) &&
-                    parsedIntent.ExcludedCategories.Contains(effectiveIntent.Category, StringComparer.OrdinalIgnoreCase))
+                    currentTurnExcludedCategories.Contains(effectiveIntent.Category, StringComparer.OrdinalIgnoreCase))
                 {
                     effectiveIntent.Category = null;
                 }

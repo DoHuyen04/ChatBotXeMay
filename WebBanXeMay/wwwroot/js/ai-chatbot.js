@@ -21,6 +21,9 @@
     const CHANNEL = "web";
     const AUTH_STATE_KEY = "ai_chat_auth_state";
     const AUTH_USER_KEY = "ai_chat_auth_user_id";
+    const HUMAN_SUPPORT_KEYWORDS_URL = "/config/human-support-keywords.json";
+
+    let humanSupportKeywords = [];
 
     const state = {
         isSending: false,
@@ -79,6 +82,27 @@
 
     syncAuthSessionState();
 
+    async function loadHumanSupportKeywords() {
+        try {
+            const response = await fetch(HUMAN_SUPPORT_KEYWORDS_URL, {
+                headers: { Accept: "application/json" },
+            });
+
+            if (!response.ok) return;
+
+            const keywords = await response.json();
+            if (!Array.isArray(keywords)) return;
+
+            humanSupportKeywords = keywords
+                .map(normalizeSupportText)
+                .filter(Boolean);
+        } catch (error) {
+            console.warn("Load human support keywords error:", error);
+        }
+    }
+
+    loadHumanSupportKeywords();
+
     function setCurrentConversationId(id) {
         state.currentConversationId = id || null;
 
@@ -129,6 +153,7 @@
         }, 120);
     }
     function shouldSuggestHumanSupport(message, replyText) {
+<<<<<<< HEAD
         const userText = String(message || "").toLowerCase();
         const botText = String(replyText || "").toLowerCase();
         const combinedText = `${userText} ${botText}`;
@@ -181,6 +206,22 @@
         ];
 
         return orderNeedHumanKeywords.some(k => botText.includes(k));
+=======
+        if (!humanSupportKeywords.length) return false;
+
+        const text = normalizeSupportText(`${message || ""} ${replyText || ""}`);
+
+        return humanSupportKeywords.some(k => text.includes(k));
+    }
+
+    function normalizeSupportText(value) {
+        return String(value || "")
+            .trim()
+            .toLowerCase()
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .replace(/đ/g, "d");
+>>>>>>> feature/telegram-voice
     }
 
     function addHumanSupportSuggestion() {
@@ -276,12 +317,75 @@
             }
         };
 
-        for (const rawLine of lines) {
+        const isTableRow = (line) => /^\|.+\|$/.test(line.trim());
+        const isTableSeparator = (line) => {
+            const value = line.trim();
+            if (!isTableRow(value)) return false;
+
+            const cells = splitTableRow(value);
+            return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell.trim()));
+        };
+        const splitTableRow = (line) => {
+            const value = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+            return value.split("|").map((cell) => cell.trim());
+        };
+        const buildTable = (headerLine, separatorLine, bodyLines) => {
+            const headers = splitTableRow(headerLine);
+            const separators = splitTableRow(separatorLine);
+            const aligns = separators.map((cell) => {
+                const value = cell.trim();
+                if (value.startsWith(":") && value.endsWith(":")) return "center";
+                if (value.endsWith(":")) return "right";
+                return "left";
+            });
+
+            const thead = headers
+                .map((cell, index) => `<th class="align-${aligns[index] || "left"}">${cell}</th>`)
+                .join("");
+
+            const rows = bodyLines
+                .map((row) => {
+                    const cells = splitTableRow(row);
+                    return `<tr>${headers
+                        .map((_, index) => {
+                            const value = cells[index] || "";
+                            return `<td class="align-${aligns[index] || "left"}">${value}</td>`;
+                        })
+                        .join("")}</tr>`;
+                })
+                .join("");
+
+            return `<div class="ai-table-wrap"><table class="ai-compare-table"><thead><tr>${thead}</tr></thead><tbody>${rows}</tbody></table></div>`;
+        };
+
+        for (let i = 0; i < lines.length; i++) {
+            const rawLine = lines[i];
             const line = rawLine.trim();
 
             if (!line) {
                 closeLists();
                 continue;
+            }
+
+            if (isTableRow(line) && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+                closeLists();
+
+                const headerLine = line;
+                const separatorLine = lines[i + 1].trim();
+                const bodyLines = [];
+                i += 2;
+
+                while (i < lines.length && isTableRow(lines[i]) && !isTableSeparator(lines[i])) {
+                    bodyLines.push(lines[i].trim());
+                    i++;
+                }
+
+                i--;
+
+                if (bodyLines.length > 0) {
+                    htmlParts.push(buildTable(headerLine, separatorLine, bodyLines));
+                    continue;
+                }
             }
 
             if (/^>\s+/.test(line)) {
@@ -344,6 +448,9 @@
     }
 
     function buildProductDetailUrl(product) {
+        const explicitUrl = String(product?.productUrl ?? product?.ProductUrl ?? "").trim();
+        if (explicitUrl) return explicitUrl;
+
         const slug = String(product?.slug ?? product?.Slug ?? "").trim();
         const id = product?.id ?? product?.Id;
 
@@ -358,6 +465,24 @@
         return null;
     }
 
+    function buildProductImageUrl(product) {
+        const raw = String(product?.imageUrl ?? product?.ImageUrl ?? "").trim();
+        if (!raw) return "/images/no-image.png";
+
+        try {
+            const url = new URL(raw, window.location.origin);
+            const isLocalhost = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+
+            if (isLocalhost && window.location.hostname !== url.hostname) {
+                return `${url.pathname}${url.search}`;
+            }
+
+            return url.href;
+        } catch {
+            return raw.startsWith("/") ? raw : `/${raw}`;
+        }
+    }
+
     function renderProductCards(products) {
         if (!Array.isArray(products) || products.length === 0) return "";
 
@@ -367,8 +492,7 @@
                 .map((product) => {
                     const name = String(product?.ten ?? product?.Ten ?? "Sản phẩm").trim();
                     const price = formatPrice(product?.gia ?? product?.Gia);
-                    const imageUrl = String(product?.imageUrl ?? product?.ImageUrl ?? "").trim();
-                    const safeImageUrl = imageUrl || "/images/no-image.png";
+                    const safeImageUrl = buildProductImageUrl(product);
                     const detailUrl = buildProductDetailUrl(product);
 
                     const openTag = detailUrl
@@ -383,7 +507,7 @@
                     return `
             ${openTag}
               <div class="ai-shop-card-media">
-                <img src="${escapeAttribute(safeImageUrl)}" class="ai-shop-card-thumb" alt="${escapeAttribute(name)}" />
+                <img src="${escapeAttribute(safeImageUrl)}" class="ai-shop-card-thumb" alt="${escapeAttribute(name)}" onerror="this.onerror=null;this.src='/images/no-image.png';" />
               </div>
               <div class="ai-shop-card-body">
                 <div class="ai-shop-card-name">${escapeHtml(name)}</div>
@@ -818,6 +942,7 @@
     });
 
     renderWelcomeMessage();
+<<<<<<< HEAD
     if (searchInput) {
         searchInput.addEventListener("input", function () {
             const keyword = this.value.toLowerCase().trim();
@@ -834,4 +959,6 @@
             renderConversationList();
         });
     }
+=======
+>>>>>>> feature/telegram-voice
 })();

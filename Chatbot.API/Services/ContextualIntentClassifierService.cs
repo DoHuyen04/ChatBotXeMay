@@ -170,4 +170,8 @@ namespace Chatbot.API.Services
             }
         }
     }
+
+    public interface IContextualIntentClassifierService
+    {
+    }
 }
