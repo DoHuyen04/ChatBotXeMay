@@ -543,10 +543,14 @@ text.Contains("cac xe vua tu van")
             bool featureFollowUp = DetectFeature(message) != null;
 
             // 1. Lấy logic từ nhánh Voice: Giải quyết các tham chiếu thông minh (VD: "xe đầu tiên", "xe số 3")
-            var referencedRecommendedProducts = ResolveRecommendationListReferences(message, profile);
-            if (referencedRecommendedProducts.Count > 0)
+            // CHỈ gọi khi KHÔNG phải wantsCompareAll - vì "so sánh cả xe trên" phải dùng CurrentRecommendedProducts
+            if (!wantsCompareAll)
             {
-                candidates.AddRange(referencedRecommendedProducts);
+                var referencedRecommendedProducts = ResolveRecommendationListReferences(message, profile);
+                if (referencedRecommendedProducts.Count > 0)
+                {
+                    candidates.AddRange(referencedRecommendedProducts);
+                }
             }
 
             // 2. Lấy logic Fallback từ nhánh HEAD: Trả lời tiếp nối khi hỏi trống không về tính năng
@@ -579,42 +583,52 @@ text.Contains("cac xe vua tu van")
                 }
             }
 
+            // Khi wantsCompareAll = true, chỉ dùng CurrentRecommendedProducts, không thêm sản phẩm khác
+            if (wantsCompareAll)
+            {
+                // Chỉ dùng CurrentRecommendedProducts - danh sách gần nhất từ message 2
+                // KHÔNG thêm MentionedProducts vì "so sánh cả xe trên" phải so sánh đúng danh sách hiện tại
+                if (profile?.CurrentRecommendedProducts != null && profile.CurrentRecommendedProducts.Count >= 2)
+                    candidates.AddRange(profile.CurrentRecommendedProducts);
+                // Nếu CurrentRecommendedProducts không đủ 2 sản phẩm, KHÔNG fall back
+                // vì "so sánh cả xe trên" phải là so sánh đúng danh sách hiện tại
+                
+                // Trả về ngay sau khi xử lý wantsCompareAll
+                var compareAllDistinct = candidates
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Select(NormalizeProductCandidate)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                return compareAllDistinct;
+            }
+
+            // Xử lý các trường hợp KHÔNG phải wantsCompareAll
             if (intent?.MentionedProducts != null && intent.MentionedProducts.Count > 0)
             {
                 candidates.AddRange(intent.MentionedProducts);
             }
-
-            if (wantsCompareAll)
+            if (!wantsCompareAll)
             {
-                if (profile?.CurrentRecommendedProducts != null && profile.CurrentRecommendedProducts.Count >= 2)
-                    candidates.AddRange(profile.CurrentRecommendedProducts);
-                else if (profile?.LastRecommendedProducts != null && profile.LastRecommendedProducts.Count >= 2)
-                    candidates.AddRange(profile.LastRecommendedProducts);
-                else if (profile?.BaseRecommendedProducts != null && profile.BaseRecommendedProducts.Count >= 2)
-                    candidates.AddRange(profile.BaseRecommendedProducts);
-                else if (profile?.LastMentionedProducts != null && profile.LastMentionedProducts.Count >= 2)
+                if (candidates.Count < 2 &&
+                    profile?.LastComparedProducts != null &&
+                    profile.LastComparedProducts.Count >= 2)
+                {
+                    candidates.AddRange(profile.LastComparedProducts);
+                }
+
+                if (candidates.Count < 2 &&
+                    profile?.LastMentionedProducts != null &&
+                    profile.LastMentionedProducts.Count >= 2)
+                {
                     candidates.AddRange(profile.LastMentionedProducts);
-            }
+                }
 
-            if (candidates.Count < 2 &&
-                profile?.LastComparedProducts != null &&
-                profile.LastComparedProducts.Count >= 2)
-            {
-                candidates.AddRange(profile.LastComparedProducts);
-            }
-
-            if (candidates.Count < 2 &&
-                profile?.LastMentionedProducts != null &&
-                profile.LastMentionedProducts.Count >= 2)
-            {
-                candidates.AddRange(profile.LastMentionedProducts);
-            }
-
-            if (candidates.Count < 2 &&
-                profile?.LastRecommendedProducts != null &&
-                profile.LastRecommendedProducts.Count >= 2)
-            {
-                candidates.AddRange(profile.LastRecommendedProducts);
+                if (candidates.Count < 2 &&
+                    profile?.LastRecommendedProducts != null &&
+                    profile.LastRecommendedProducts.Count >= 2)
+                {
+                    candidates.AddRange(profile.LastRecommendedProducts);
+                }
             }
 
             var distinct = candidates

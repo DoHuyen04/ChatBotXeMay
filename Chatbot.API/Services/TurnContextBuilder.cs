@@ -670,7 +670,27 @@ text.Contains("con mau do") ||
                    text.Contains("duoi ") ||
                    text.Contains("tren ") ||
                    text.Contains("xe ga thoi") ||
-                   text.Contains("xe so thoi");
+                   text.Contains("xe so thoi") ||
+                   // Ordinal references
+                   text.Contains("xe nao") ||
+                   text.Contains("mau nao") ||
+                   text.Contains("con nao") ||
+                   text.Contains("cai nao") ||
+                   text.Contains("loai nao") ||
+                   text.Contains("cac loai") ||
+                   text.Contains("các loại") ||
+                   text.Contains("loai khac") ||
+                   text.Contains("loại khác") ||
+                   text.Contains("xe khac") ||
+                   text.Contains("xe thu") ||
+                   text.Contains("xe dau") ||
+                   text.Contains("xe cuoi") ||
+                   text.Contains("xe giua") ||
+                   text.Contains("dau tien") ||
+                   text.Contains("cuoi cung") ||
+                   text.Contains("thu nhat") ||
+                   text.Contains("thu hai") ||
+                   text.Contains("thu ba");
         }
         private static bool HasFollowUpDomainConstraint(string text)
 {
@@ -702,7 +722,7 @@ text.Contains("con mau do") ||
 
             text = text.Trim().ToLowerInvariant();
 
-            return text.Length <= 40 &&
+            return text.Length <= 50 &&
                    (
                        text.Contains("mau nay") ||
                        text.Contains("mau do") ||
@@ -717,7 +737,25 @@ text.Contains("con mau do") ||
                        text.Contains("xe kia") ||
                        text.Contains("dau tien") ||
                        text.Contains("thu 2") ||
-                       text.Contains("thu hai")
+                       text.Contains("thu hai") ||
+                       // Enhanced ordinal patterns
+                       text.Contains("xe thu") ||
+                       text.Contains("xe dau") ||
+                       text.Contains("xe cuoi") ||
+                       text.Contains("xe giua") ||
+                       text.Contains("mau thu") ||
+                       text.Contains("mau dau") ||
+                       text.Contains("mau cuoi") ||
+                       text.Contains("mau giua") ||
+                       text.Contains("con thu") ||
+                       text.Contains("con dau") ||
+                       text.Contains("con cuoi") ||
+                       text.Contains("con giua") ||
+                       text.Contains("thu 3") ||
+                       text.Contains("thu ba") ||
+                       text.Contains("thu tu") ||
+                       text.Contains("thu nam") ||
+                       text.Contains("thu nhat")
                    );
         }
    

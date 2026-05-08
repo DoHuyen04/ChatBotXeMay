@@ -102,7 +102,18 @@ namespace Chatbot.API.Services.Conversation
                 text.Contains("mẫu đó") ||
                 text.Contains("mau do") ||
                 text.Contains("mẫu trên") ||
-                text.Contains("mau tren");
+                text.Contains("mau tren") ||
+                // Brand lookup patterns
+                text.Contains("của hãng nào") ||
+                text.Contains("cua hang nao") ||
+                text.Contains("của hãng") ||
+                text.Contains("cua hang") ||
+                text.Contains("hãng nào") ||
+                text.Contains("hang nao") ||
+                text.Contains("thuộc hãng nào") ||
+                text.Contains("thuoc hang nao") ||
+                text.Contains("của thương hiệu nào") ||
+                text.Contains("cua thuong hieu nao");
         }
     }
 }

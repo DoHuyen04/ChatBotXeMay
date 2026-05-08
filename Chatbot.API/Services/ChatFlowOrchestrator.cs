@@ -560,6 +560,22 @@ namespace Chatbot.API.Services
             if (deterministicResult != null)
                 return deterministicResult;
 
+            // Nếu compare flow trả về null mà không có reason cụ thể, KHÔNG fallback sang product search
+            // Yêu cầu user nói rõ hơn thay vì tự động tìm sản phẩm mới
+            if (string.Equals(context.FinalRouting?.FlowType, ChatFlowType.Compare, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(context.FinalRouting?.Reason, "Forced by recommendation list compare reference", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(context.FinalRouting?.Reason, "Forced by compare follow-up", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(context.FinalRouting?.Reason, "Forced by explicit compare intent", StringComparison.OrdinalIgnoreCase))
+            {
+                return new ChatResponse
+                {
+                    Success = true,
+                    UsedAI = false,
+                    ConversationId = context.ConversationId,
+                    Reply = "Mình chua hieu ro ban muon so sanh nhung mau xe nao. Ban co the noi ro hon nhu \"so sanh Vision voi Latte\" hoac \"so sanh 2 xe dau tien\" nhe."
+                };
+            }
+
             if (string.Equals(context.FinalRouting?.Reason, "Ambiguous exclusion while compare context is active", StringComparison.OrdinalIgnoreCase))
             {
                 var snapshot = BuildRecommendationSnapshot(context.ExistingProfile);

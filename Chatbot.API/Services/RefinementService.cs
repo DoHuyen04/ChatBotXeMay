@@ -915,6 +915,7 @@ namespace Chatbot.API.Services
             if (LooksLikeDifferentAlternativeRequest(text))
             {
                 intent.ComparisonFeature ??= "alternative";
+                intent.FollowUpType ??= "rerank_previous_list";
             }
 
             if (LooksLikeWorkSuitabilityRequest(text))

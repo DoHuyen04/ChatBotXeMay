@@ -143,7 +143,7 @@ namespace Chatbot.API.Services.Conversation
                 return routing;
             }
 
-            if (ShouldUseLookupFollowUp(hasLookupContext, text, effectiveIntent))
+            if (ShouldUseLookupFollowUp(hasLookupContext, hasRecommendationContext, text, effectiveIntent))
             {
                 routing.FlowType = ChatFlowType.ProductLookup;
                 routing.ShouldUseDeterministicFlow = true;
@@ -599,7 +599,7 @@ namespace Chatbot.API.Services.Conversation
 
             if (!hasStrongPolicyDecision && !LooksLikeNewStandaloneRequest(text, effectiveIntent))
             {
-                if (ShouldUseLookupFollowUp(hasLookupContext, text, effectiveIntent))
+                if (ShouldUseLookupFollowUp(hasLookupContext, hasRecommendationContext, text, effectiveIntent))
                 {
                     routing.FlowType = ChatFlowType.ProductLookup;
                     routing.ShouldUseDeterministicFlow = true;
@@ -656,6 +656,22 @@ namespace Chatbot.API.Services.Conversation
             }
 
             return routing;
+        }
+
+
+        private static bool ContainsAny(string text, params string[] candidates)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            foreach (var candidate in candidates)
+            {
+                if (!string.IsNullOrWhiteSpace(candidate) &&
+                    text.Contains(candidate, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            return false;
         }
 
         private static bool HasRecommendationContext(CustomerPreferenceProfile? profile)
@@ -787,10 +803,12 @@ namespace Chatbot.API.Services.Conversation
 
         private static bool ShouldUseLookupFollowUp(
             bool hasLookupContext,
+            bool hasRecommendationContext,
             string message,
             ParsedIntent effectiveIntent)
         {
-            if (!hasLookupContext)
+            // Cho phép lookup follow-up nếu có lookup context HOẶC recommendation context
+            if (!hasLookupContext && !hasRecommendationContext)
                 return false;
 
             if (LooksLikeExplicitCompareQuestion(message, effectiveIntent))
@@ -867,15 +885,36 @@ namespace Chatbot.API.Services.Conversation
             if (!hasRecommendationContext || effectiveIntent == null)
                 return false;
 
+            // Nếu message chứa "so sánh" và có reference đến danh sách, ưu tiên compare flow
+            // KHÔNG bị block bởi product_search intent
+            bool hasCompareWord = NormalizeText(message).Contains("so sanh") ||
+                                 NormalizeText(message).Contains("so voi") ||
+                                 NormalizeText(message).Contains("uu nhuoc") ||
+                                 NormalizeText(message).Contains("nhuoc diem");
+            
+            bool looksLikeCompare = LooksLikeExplicitCompareQuestion(message, effectiveIntent);
+            bool hasListRef = HasRecommendationListReference(message);
+
+            // Nếu có cờ compare rõ ràng, cho phép compare flow bất kể intent type
+            if (hasCompareWord && hasListRef)
+            {
+                return true;
+            }
+
+            // Các trường hợp khác: giữ nguyên logic
             if (ShouldForceRecommendationFromIntent(effectiveIntent) ||
-                ShouldForceSearchFromIntent(effectiveIntent) ||
                 ShouldForceDirectProductLookup(effectiveIntent))
             {
                 return false;
             }
 
-            return LooksLikeExplicitCompareQuestion(message, effectiveIntent) &&
-                   HasRecommendationListReference(message);
+            // Nếu là product_search intent nhưng có compare reference, vẫn cho phép
+            if (ShouldForceSearchFromIntent(effectiveIntent) && !(looksLikeCompare && hasListRef))
+            {
+                return false;
+            }
+
+            return looksLikeCompare && hasListRef;
         }
 
         private static bool HasRecommendationListReference(string message)
@@ -893,7 +932,38 @@ namespace Chatbot.API.Services.Conversation
                    text.Contains("thứ tư") ||
                    text.Contains("thu tu") ||
                    text.Contains("cuối") ||
-                   text.Contains("cuoi");
+                   text.Contains("cuoi") ||
+                   // Thêm các reference patterns cho "xe trên", "xe đó", "tất cả xe trên"
+                   text.Contains("xe trên") ||
+                   text.Contains("xe tren") ||
+                   text.Contains("xe đó") ||
+                   text.Contains("xe do") ||
+                   text.Contains("mau trên") ||
+                   text.Contains("mau tren") ||
+                   text.Contains("mau đó") ||
+                   text.Contains("mau do") ||
+                   text.Contains("con trên") ||
+                   text.Contains("con tren") ||
+                   text.Contains("con đó") ||
+                   text.Contains("con do") ||
+                   text.Contains("tất cả") ||
+                   text.Contains("tat ca") ||
+                   text.Contains("tất cả xe") ||
+                   text.Contains("tat ca xe") ||
+                   text.Contains("các xe trên") ||
+                   text.Contains("cac xe tren") ||
+                   text.Contains("các mẫu trên") ||
+                   text.Contains("cac mau tren") ||
+                   text.Contains("những xe trên") ||
+                   text.Contains("nhung xe tren") ||
+                   text.Contains("những mẫu trên") ||
+                   text.Contains("nhung mau tren") ||
+                   text.Contains("cả xe trên") ||
+                   text.Contains("ca xe tren") ||
+                   text.Contains("hết xe") ||
+                   text.Contains("het xe") ||
+                   text.Contains("hết mẫu") ||
+                   text.Contains("het mau");
         }
         private static bool IsLookupReferenceFollowUp(string text)
         {
@@ -1558,9 +1628,9 @@ text.Contains("khi mua xe") ||
             return hasExpandSignal && (hasBudgetWord || softBudgetFollowUp);
         }
         private static void ResolveOrdinalProductsIfNeeded(
-     ParsedIntent intent,
-     CustomerPreferenceProfile profile,
-     string message)
+            ParsedIntent intent,
+            CustomerPreferenceProfile profile,
+            string message)
         {
             if (intent == null || profile == null)
                 return;
@@ -1592,22 +1662,52 @@ text.Contains("khi mua xe") ||
                     "1" or "nhat" => 0,
                     "2" or "hai" => 1,
                     "3" or "ba" => 2,
-                    "4" or "tu" => 3,
+                    "4" or "tu" or "bon" => 3,
                     "5" or "nam" => 4,
+                    "6" or "sau" => 5,
+                    "7" or "bay" => 6,
+                    "8" or "tam" => 7,
+                    "9" or "chin" => 8,
+                    "10" or "muoi" => 9,
                     _ => -1
                 };
             }
+
+            // Handle "2 xe dau" / "hai xe dau" - first two items
             if (text.Contains("2 xe dau") ||
-    text.Contains("hai xe dau") ||
-    text.Contains("2 mau dau") ||
-    text.Contains("hai mau dau"))
+                text.Contains("hai xe dau") ||
+                text.Contains("2 mau dau") ||
+                text.Contains("hai mau dau"))
             {
                 AddIfValid(0);
                 AddIfValid(1);
             }
+
+            // Handle "xe cuoi" / "xe cuoi cung" - last item
+            if (ContainsAny(text, "xe cuoi", "xe cuoi cung", "xe cuoi cùng", "mau cuoi", "con cuoi", "cuoi cung"))
+            {
+                AddIfValid(source.Count - 1);
+            }
+
+            // Handle "xe giua" - middle item(s)
+            if (ContainsAny(text, "xe giua", "xe giữa", "mau giua", "con giua"))
+            {
+                int mid = (source.Count - 1) / 2;
+                AddIfValid(mid);
+                if (source.Count % 2 == 0)
+                    AddIfValid(mid + 1);
+            }
+
+            // Handle "xe dau" / "xe dau tien" - first item
+            if (ContainsAny(text, "xe dau", "xe dau tien", "mau dau tien", "con dau tien", "dau tien"))
+            {
+                AddIfValid(0);
+            }
+
+            // Handle "xe thứ n" / "xe số n" patterns with numbers
             var matches = Regex.Matches(
                 text,
-                @"\b(?:xe|mau|con)?\s*(?:thu\s*)?(1|2|3|4|5|nhat|hai|ba|tu|nam)\b",
+                @"(?:xe|mau|con)?\s*(?:thu|so)\s*(\d+)",
                 RegexOptions.IgnoreCase);
 
             foreach (Match m in matches)
@@ -1616,16 +1716,34 @@ text.Contains("khi mua xe") ||
                 AddIfValid(index);
             }
 
-            if (text.Contains("xe dau tien") || text.Contains("mau dau tien") || text.Contains("con dau tien"))
-                AddIfValid(0);
+            // Handle word-based numbers: "xe thứ năm", "xe thứ ba"
+            var wordIndexes = new Dictionary<string, int>
+            {
+                ["mot"] = 1,
+                ["hai"] = 2,
+                ["ba"] = 3,
+                ["bon"] = 4,
+                ["tu"] = 4,
+                ["nam"] = 5,
+                ["sau"] = 6,
+                ["bay"] = 7,
+                ["tam"] = 8,
+                ["chin"] = 9,
+                ["muoi"] = 10
+            };
+
+            foreach (var (word, oneBasedIndex) in wordIndexes)
+            {
+                if (Regex.IsMatch(text, $@"(?:xe|mau|con)?\s*(?:thu|so)\s+{word}"))
+                    AddIfValid(oneBasedIndex);
+            }
 
             foreach (var p in resolved.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 if (!intent.MentionedProducts.Contains(p, StringComparer.OrdinalIgnoreCase))
                     intent.MentionedProducts.Add(p);
             }
-        }
-        private static bool LooksLikeCompareFeatureWithinRecommendation(string message, ParsedIntent intent)
+        }        private static bool LooksLikeCompareFeatureWithinRecommendation(string message, ParsedIntent intent)
         {
             var text = NormalizeText(message);
 
