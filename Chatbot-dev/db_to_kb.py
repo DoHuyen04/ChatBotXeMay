@@ -27,7 +27,7 @@ load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env", override=True)
 # =======================================================
 # CẤU HÌNH
 # =======================================================
-DB_SERVER = os.environ.get("DB_SERVER", r"HUYENPEA").strip()
+DB_SERVER = os.environ.get("DB_SERVER", r"LAPTOP-IUA333SC\TESTDB").strip()
 DB_NAME = os.environ.get("DB_NAME", "WebBanXeMay").strip()
 DB_USER = os.environ.get("DB_USER", "").strip()          # để trống => Windows Auth
 DB_PASSWORD = os.environ.get("DB_PASSWORD", "").strip()

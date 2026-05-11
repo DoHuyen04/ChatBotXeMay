@@ -34,6 +34,10 @@ namespace Chatbot.API.Services
             ["zip 100"] = "Piaggio Zip 100",
             ["piaggio zip"] = "Piaggio Zip 100",
             ["piaggio zip 100"] = "Piaggio Zip 100",
+            ["vespa primavera"] = "Piaggio Vespa Primavera",
+            ["primavera"] = "Piaggio Vespa Primavera",
+            ["piaggio primavera"] = "Piaggio Vespa Primavera",
+            ["piaggio vespa primavera"] = "Piaggio Vespa Primavera",
             ["future"] = "Honda Future",
             ["honda future"] = "Honda Future",
             ["wave"] = "Honda Wave",
@@ -118,6 +122,7 @@ namespace Chatbot.API.Services
             ParseExcludedProducts(text, result);
             ParseComparisonFeature(text, result);
             ParseProductCountSignals(text, result);
+            ParseProductRankingSignals(text, result);
 
             ResolveBrandAndCategoryConflicts(result);
             RecommendationConstraintExtractor.Apply(text, result);
@@ -159,6 +164,15 @@ namespace Chatbot.API.Services
             }
 
             ParsePolicyServiceSignals(text, result);
+            if (TryBuildSimpleRefinementIntent(text, result))
+            {
+                Console.WriteLine(
+                    $"[INTENT PARSER FAST] Text={text} | IntentType={result.IntentType} | RouteFlow={result.RouteFlow} | FollowUpType={result.FollowUpType} | " +
+                    $"ExcludedBrands={string.Join(",", result.ExcludedBrands)} | " +
+                    $"WantsFuelSaving={result.WantsFuelSaving} | WantsLargeStorage={result.WantsLargeStorage} | Styles={string.Join(",", result.RequestedStyles)}");
+
+                return result;
+            }
             ParseIntentType(text, result);
             ParseFollowUp(text, result);
             ParseRouteFlow(text, result);
@@ -322,6 +336,22 @@ namespace Chatbot.API.Services
         private static void ParseOutOfScope(string text, ParsedIntent result)
         {
             if (ContainsAny(text,
+    "vespa",
+    "primavera",
+    "piaggio",
+    "cho xem",
+    "xem",
+    "mo ta",
+    "m ta",
+    "m? t",
+    "thong tin",
+    "chi tiet",
+    "review") ||
+    result.MentionedProducts.Any())
+            {
+                return;
+            }
+            if (ContainsAny(text,
     "khong thich xe may",
     "khong muon xe may",
     "khong can xe may",
@@ -426,7 +456,16 @@ namespace Chatbot.API.Services
                     "don hang",
                     "ma don",
                     "tra don",
-                    "kiem tra don");
+                    "kiem tra don",
+                    "mo ta",
+"mo ta xe",
+"review",
+"chi tiet",
+"thong tin xe",
+"cho xem",
+"xem xe",
+"vespa",
+"primavera");
 
             if (hasMotorbikeSignal)
                 return;
@@ -478,14 +517,72 @@ namespace Chatbot.API.Services
 
         private static void ParseLookupSignals(string text, ParsedIntent result)
         {
-            if (result.ExcludedProducts.Any())
+            if (LooksLikePickBestRequest(text))
+            {
+                result.IntentType = "followup";
+                result.RouteFlow = ChatFlowType.RecommendationFollowUp;
+                result.IsFollowUp = true;
+                result.FollowUpType = "pick_best";
+                result.HasDeterministicProductIntent = true;
+
+                result.IsDirectProductLookup = false;
+                result.LookupField = null;
+                result.LookupTargetType = null;
+                result.IsProductSearch = false;
+                result.IsOpenRecommendation = false;
+                result.IsOutOfScope = false;
+                result.IsNoise = false;
+                return;
+            }
+            if (LooksLikeCategoryCatalogQuestion(text, result))
+            {
+                result.IntentType = "product_search";
+                result.RouteFlow = ChatFlowType.ProductSearch;
+                result.IsProductSearch = true;
+
+                result.IsDirectProductLookup = false;
+                result.LookupTargetType = null;
+                result.LookupField = null;
+                result.IsFollowUp = false;
+                result.FollowUpType = null;
+
+                result.HasDeterministicProductIntent = true;
+                return;
+            }
+            if (LooksLikeBrandInventoryQuestion(text))
+            {
+                result.IntentType = "product_search";
+                result.RouteFlow = ChatFlowType.ProductSearch;
+                result.IsProductSearch = true;
+                result.IsDirectProductLookup = false;
+                result.LookupTargetType = null;
+                result.LookupField = null;
+                result.FollowUpType = null;
+                result.IsFollowUp = false;
+                return;
+            }
+
+            if (result.IsProductCountQuery || result.IsProductSearch)
             {
                 result.IsDirectProductLookup = false;
                 result.LookupTargetType = null;
                 result.LookupField = null;
                 return;
             }
+            var followUpLookupField = InferProductAttributeLookupField(text);
 
+            if (!string.IsNullOrWhiteSpace(followUpLookupField) &&
+                (HasProductReferencePronoun(text) || text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length <= 5))
+            {
+                result.IsDirectProductLookup = true;
+                result.LookupTargetType = "product";
+                result.LookupField = followUpLookupField;
+                result.IntentType = "product_lookup";
+                result.IsFollowUp = true;
+                result.FollowUpType = "lookup_followup";
+                result.HasDeterministicProductIntent = true;
+                return;
+            }
             if (LooksLikeExplicitProductListRequest(text))
             {
                 result.IsDirectProductLookup = false;
@@ -553,6 +650,12 @@ namespace Chatbot.API.Services
                              || (text.Contains("bao nhieu") && !asksCc);
 
             bool asksDetail = ContainsAny(text,
+                "cho xem",
+"xem",
+"mo ta xe",
+"thong tin xe",
+"gioi thieu",
+"gioi thieu xe",
                 "chi tiet",
                 "thong tin",
                 "mo ta",
@@ -576,7 +679,24 @@ namespace Chatbot.API.Services
                 result.LookupField = "price";
             else if (asksDetail)
                 result.LookupField = "detail";
+            bool isShortLookupFollowUp =
+    !hasMentionedProduct &&
+    !string.IsNullOrWhiteSpace(result.LookupField) &&
+    text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length <= 6;
 
+            if (isShortLookupFollowUp)
+            {
+                result.IsDirectProductLookup = true;
+                result.LookupTargetType = "product";
+                result.IntentType = "product_lookup";
+                result.RouteFlow = ChatFlowType.ProductLookup;
+                result.IsFollowUp = true;
+                result.FollowUpType = "lookup_followup";
+                result.HasDeterministicProductIntent = true;
+                result.IsOutOfScope = false;
+                result.IsNoise = false;
+                return;
+            }
             bool looksLikeSpecificUnknownProductLookup =
        !hasMentionedProduct &&
        !string.IsNullOrWhiteSpace(result.LookupField) &&
@@ -602,11 +722,42 @@ namespace Chatbot.API.Services
 
             if (hasMentionedProduct && result.MentionedProducts.Count == 1)
             {
-                // Gộp điều kiện: Nếu là BareMention (HEAD) HOẶC có từ khóa tư vấn nhưng nhắc tên xe (Voice)
-                // HOẶC đơn giản là nhắc tên xe mà không có ý định so sánh
-                bool isLookupIntent = IsBareProductMention(text, result.MentionedProducts[0]) || 
-                                     ContainsAny(text, "tu van", "goi y", "phu hop", "nen mua") ||
-                                     !ContainsAny(text, "xe nao", "so sanh");
+                bool hasExplicitLookupCue = ContainsAny(text,
+    "cho xem",
+    "xem",
+    "thong tin",
+    "chi tiet",
+    "mo ta",
+    "review",
+    "co gi noi bat",
+    "noi bat",
+    "gia",
+    "bao nhieu",
+    "con hang",
+    "ton kho",
+    "mau gi",
+    "mau nao",
+    "loai xe",
+    "dong xe",
+    "cua hang nao",
+    "hang nao");
+
+                bool hasRecommendationLikeCue = ContainsAny(text,
+                    "tu van",
+                    "goi y",
+                    "phu hop",
+                    "nen mua",
+                    "xe nao",
+                    "chon xe",
+                    "mua xe",
+                    "giong",
+                    "tuong tu",
+                    "vision-like");
+
+                bool isLookupIntent =
+                    IsBareProductMention(text, result.MentionedProducts[0]) ||
+                    hasExplicitLookupCue ||
+                    !hasRecommendationLikeCue;
 
                 if (isLookupIntent)
                 {
@@ -619,7 +770,37 @@ namespace Chatbot.API.Services
                 }
             }
         }
+        private static bool LooksLikeCategoryCatalogQuestion(string text, ParsedIntent result)
+        {
+            bool hasCategory =
+                ContainsAny(text,
+                    "xe ga",
+                    "tay ga",
+                    "xe so",
+                    "xe số",
+                    "con tay",
+                    "côn tay",
+                    "xe con",
+                    "xe côn");
 
+            bool asksCatalog =
+                ContainsAny(text,
+                    "co khong",
+                    "có không",
+                    "co ko",
+                    "co k",
+                    "co xe nao",
+                    "có xe nào",
+                    "cho xem",
+                    "liet ke",
+                    "liệt kê",
+                    "shop co",
+                    "cua hang co");
+
+            return hasCategory &&
+                   asksCatalog &&
+                   (result.MentionedProducts == null || result.MentionedProducts.Count == 0);
+        }
         private static void ParseIntentType(string text, ParsedIntent result)
         {
            
@@ -659,11 +840,19 @@ namespace Chatbot.API.Services
                 return;
             }
 
-            if (IsExplicitCompareIntent(text, result.MentionedProducts.Count, result.ComparisonFeature))
+            if (IsExplicitCompareIntent(text, result.MentionedProducts.Count, result.ComparisonFeature) ||
+    LooksLikeImplicitCompareBetweenProducts(text, result))
             {
                 result.IntentType = "compare";
+                result.RouteFlow = ChatFlowType.Compare;
                 result.IsDirectCompare = true;
+                result.IsFollowUp = false;
+                result.FollowUpType = null;
                 result.HasDeterministicProductIntent = true;
+
+                result.IsProductSearch = false;
+                result.IsOpenRecommendation = false;
+                result.IsDirectProductLookup = false;
 
                 result.ExcludedBrands.Clear();
                 result.ExcludedProducts.Clear();
@@ -697,6 +886,13 @@ namespace Chatbot.API.Services
                 result.HasNarrowRefinementSignal = false;
                 result.HasDeterministicProductIntent = true;
 
+                result.IsOpenRecommendation = false;
+                result.IsDirectProductLookup = false;
+                result.IsFollowUp = false;
+                result.FollowUpType = null;
+                result.HasFreshConsultationSignal = false;
+                result.HasExpandRecommendationSignal = false;
+                result.HasNarrowRefinementSignal = false;
                 result.ExcludedProducts.Clear();
 
                 return;
@@ -708,6 +904,13 @@ namespace Chatbot.API.Services
                 result.FollowUpType = "pick_best";
                 result.RouteFlow = ChatFlowType.RecommendationFollowUp;
                 result.HasDeterministicProductIntent = true;
+
+                result.IsOutOfScope = false;
+                result.IsNoise = false;
+                result.IsOpenRecommendation = false;
+                result.IsDirectProductLookup = false;
+                result.LookupField = null;
+
                 return;
             }
             if (IsFollowUpCompareQuestion(text))
@@ -751,6 +954,27 @@ namespace Chatbot.API.Services
                 result.FollowUpType = "exclude";
                 result.IsDirectCompare = false;
                 result.HasDeterministicProductIntent = true;
+                return;
+            }
+            if (LooksLikeBrandCatalogSearchRequest(text, result))
+            {
+                result.IntentType = "product_search";
+                result.RouteFlow = ChatFlowType.ProductSearch;
+                result.IsProductSearch = true;
+                result.IsOpenRecommendation = false;
+                result.IsFollowUp = false;
+                result.FollowUpType = null;
+                result.IsBrandSwitch = false;
+                result.LookupField = null;
+                result.LookupTargetType = "brand_catalog";
+                result.KeepConstraints = false;
+                result.ExcludePreviousProducts = false;
+                result.HasDeterministicProductIntent = true;
+
+                result.MentionedProducts.Clear();
+                result.ExcludedProducts.Clear();
+                result.ExcludedCategories.Clear();
+
                 return;
             }
             if (IsSwitchBrandIntent(text, result.Brand))
@@ -845,13 +1069,13 @@ namespace Chatbot.API.Services
                 return;
             }
 
- 
+
             if (result.HasFreshConsultationSignal)
             {
                 result.IntentType = "recommend";
                 result.IsOpenRecommendation = true;
                 result.HasDeterministicProductIntent = false;
-
+            }
 
             if (result.IsDirectProductLookup)
             {
@@ -877,7 +1101,7 @@ namespace Chatbot.API.Services
 
             result.IntentType = "unknown";
         }
-        }
+        
 
         private static void ParsePolicyServiceSignals(string text, ParsedIntent result)
         {
@@ -889,17 +1113,19 @@ namespace Chatbot.API.Services
 
             var slot = InferPolicySlot(text);
             var hasKnowledgeQuestion =
-                !string.IsNullOrWhiteSpace(slot) ||
-                ContainsAny(text,
-                    "tra gop", "lai suat", "tra truoc", "vay", "ngan hang", "tin dung",
-                    "bao hanh", "bao duong", "sua chua", "cuu ho",
-                    "giay to", "bien so", "ca vet", "dang ky", "truoc ba",
-                    "giao hang", "van chuyen", "noi thanh", "ngoai thanh", "khu vuc", "mien phi",
-                    "bao hiem", "khuyen mai", "phong thuy", "menh", "mau xe", "hop mau",
-                    "dat coc", "hoan coc", "doi tra", "thu cu", "doi moi",
-                    "thanh toan", "quet the", "mua xe online", "lai thu", "test ride",
-                    "gia lan banh", "bao giay", "gia niem yet", "thu cu doi moi",
-                    "my honda", "y-connect", "ung dung", "hao xang", "co san", "giao ngay");
+     !string.IsNullOrWhiteSpace(slot) ||
+     ContainsAny(text,
+         "tra gop", "lai suat", "tra truoc", "vay", "ngan hang", "tin dung",
+         "bao hanh", "bao duong", "sua chua", "cuu ho",
+         "giay to", "giay tu", "ho so", "mua xe can gi", "mua xe can giay to", "mua xe can giay tu",
+         "khi mua xe can gi", "khi mua xe can giay to", "khi mua xe can giay tu",
+         "bien so", "ca vet", "dang ky", "truoc ba",
+         "giao hang", "van chuyen", "noi thanh", "ngoai thanh", "khu vuc", "mien phi",
+         "bao hiem", "khuyen mai", "phong thuy", "menh", "mau xe", "hop mau",
+         "dat coc", "hoan coc", "doi tra", "thu cu", "doi moi",
+         "thanh toan", "quet the", "mua xe online", "lai thu", "test ride",
+         "gia lan banh", "bao giay", "gia niem yet", "thu cu doi moi",
+         "my honda", "y-connect", "ung dung", "hao xang", "co san", "giao ngay");
 
             if (!hasKnowledgeQuestion)
                 return;
@@ -921,6 +1147,19 @@ namespace Chatbot.API.Services
 
         private static string? InferPolicySlot(string text)
         {
+            if (ContainsAny(text,
+    "mua xe can gi",
+    "mua xe can giay to",
+    "mua xe can giay tu",
+    "khi mua xe can gi",
+    "khi mua xe can giay to",
+    "khi mua xe can giay tu",
+    "giay tu",
+    "giay to mua xe",
+    "giay to khi mua xe"))
+            {
+                return "purchase_documents";
+            }
             if (ContainsAny(text, "ho so", "giay to can chuan bi", "can chuan bi", "cmnd", "cccd", "ho khau", "kt3", "sao ke", "hop dong lao dong"))
                 return "documents";
 
@@ -1137,17 +1376,69 @@ namespace Chatbot.API.Services
 
         private static bool LooksLikeProductRecommendationOrSearch(string text, ParsedIntent result)
         {
-            bool hasRecommendationCue = ContainsAny(text,
-                "tu van xe", "goi y xe", "nen mua xe", "tim xe", "mau xe nao", "xe nao");
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
 
-            bool hasProductSearchCue =
-                result.IsProductSearch ||
-                result.IsOpenRecommendation ||
+            bool hasRecommendationCue = ContainsAny(text,
+                "tu van xe",
+                "goi y xe",
+                "nen mua xe",
+                "tim xe",
+                "chon xe",
+                "mua xe",
+                "mau xe nao",
+                "xe nao",
+                "phu hop");
+
+            bool hasVehicleCue = ContainsAny(text,
+                "xe",
+                "xe may",
+                "xe ga",
+                "tay ga",
+                "xe so",
+                "con tay",
+                "mau xe");
+
+            bool hasBudgetCue =
                 result.PriceMin.HasValue ||
                 result.PriceMax.HasValue ||
-                result.TargetPrice.HasValue;
+                result.TargetPrice.HasValue ||
+                Regex.IsMatch(text, @"\b\d+([.,]\d+)?\s*(trieu|tr|cu|chai)\b", RegexOptions.IgnoreCase) ||
+                ContainsAny(text,
+                    "khoang",
+                    "tam",
+                    "duoi",
+                    "tren",
+                    "toi da",
+                    "khong qua",
+                    "it nhat");
 
-            return hasRecommendationCue || hasProductSearchCue;
+            bool hasProductFilter =
+                !string.IsNullOrWhiteSpace(result.Brand) ||
+                !string.IsNullOrWhiteSpace(result.Category) ||
+                !string.IsNullOrWhiteSpace(result.Target) ||
+                result.ForSchool ||
+                result.ForWork ||
+                result.ForCity ||
+                result.ForTour ||
+                result.WantsFuelSaving ||
+                result.WantsLargeStorage ||
+                result.WantsEasyControl ||
+                result.NeedsLowSeat ||
+                result.RequestedStyles.Any();
+
+            bool alreadyProductIntent =
+                result.IsProductSearch ||
+                result.IsOpenRecommendation ||
+                result.HasFreshConsultationSignal ||
+                result.HasExpandRecommendationSignal ||
+                string.Equals(result.IntentType, "product_search", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(result.IntentType, "recommend", StringComparison.OrdinalIgnoreCase);
+
+            return alreadyProductIntent ||
+                   hasRecommendationCue ||
+                   (hasVehicleCue && hasBudgetCue) ||
+                   (hasVehicleCue && hasProductFilter);
         }
 
         private static void ParseFollowUp(string text, ParsedIntent result)
@@ -1179,6 +1470,10 @@ namespace Chatbot.API.Services
                 "chon giup mot xe",
                 "chon cho toi 1 xe",
                 "chon cho minh 1 xe",
+                "chon cho t 1 xe",
+                "chon cho toi mot xe",
+                "chon cho minh mot xe",
+                "chon cho t mot xe",
                 "chon 1 xe tot nhat",
                 "chon mot xe tot nhat",
                 "chon ra 1 mau",
@@ -1187,8 +1482,12 @@ namespace Chatbot.API.Services
                 "chon ra mot xe",
                 "chon 1 mau phu hop nhat",
                 "chon mot mau phu hop nhat",
-                "chon ra 1 mau phu hop nhat",
-                "chon ra mot mau phu hop nhat",
+                "chon 1 mau",
+                "chon mot mau",
+                "chon 1 xe",
+                "chon mot xe",
+                "chon xe nao",
+                "chon mau nao",
                 "xe nao tot nhat",
                 "xe nao dang mua nhat",
                 "mau nao tot nhat",
@@ -1197,8 +1496,34 @@ namespace Chatbot.API.Services
                 "xe nao phu hop nhat",
                 "chot giup 1 xe",
                 "chot giup mot xe",
+                "chot mau nao",
+                "chot xe nao",
+                "chot mau",
+                "chot xe",
+                "lay con nao",
+                "lay xe nao",
+                "lay mau nao",
                 "nen chon xe nao",
-                "nen mua xe nao");
+                "nen mua xe nao",
+                "chon cho t 1 xe",
+"chon cho t mot xe",
+"chon cho toi mot xe",
+"chon cho minh mot xe",
+"chon 1 mau",
+"chon mot mau",
+"chon xe nao",
+"chon mau nao",
+"chot mau nao",
+"chot xe nao",
+"chot mau",
+"chot xe",
+"lay con nao",
+"lay xe nao",
+"lay mau nao",
+"mau nao nen lay",
+"xe nao nen lay",
+"chot con nao",
+"chot em nao");
         }
         private static void ParseRouteFlow(string text, ParsedIntent result)
         {
@@ -1309,17 +1634,24 @@ namespace Chatbot.API.Services
                 !string.IsNullOrWhiteSpace(result.Category);
 
             bool asksBrandListOrCount =
-                ContainsAny(text,
-                    "bao nhieu hang",
-                    "may hang",
-                    "nhung hang",
-                    "hang gi",
-                    "hang nao",
-                    "co hang nao",
-                    "co nhung hang nao",
-                    "co nhung hang gi",
-                    "cac hang",
-                    "danh sach hang");
+    ContainsAny(text,
+        "bao nhieu hang",
+        "may hang",
+        "co cac hang nao",
+        "co nhung hang nao",
+        "shop co hang gi",
+        "shop co hang nao",
+        "shop ban hang nao",
+        "ben minh co hang gi",
+        "ben minh co hang nao",
+        "ben minh ban hang nao",
+        "cua hang co hang nao",
+        "cua hang co hang gi",
+        "cac hang xe",
+        "nhung hang xe",
+        "danh sach hang",
+        "liet ke hang",
+        "hang xe nao");
 
             bool asksProductCount =
                 ContainsAny(text,
@@ -1348,7 +1680,52 @@ namespace Chatbot.API.Services
             result.LookupTargetType = "catalog_count";
             result.HasDeterministicProductIntent = true;
         }
+        private static void ParseProductRankingSignals(string text, ParsedIntent result)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return;
 
+            bool asksCheapest =
+                ContainsAny(text,
+                    "xe re nhat",
+                    "mau re nhat",
+                    "re nhat",
+                    "xe gia thap nhat",
+                    "mau gia thap nhat",
+                    "xe thap nhat",
+                    "gia re nhat");
+
+            bool asksMostExpensive =
+                ContainsAny(text,
+                    "xe dat nhat",
+                    "mau dat nhat",
+                    "dat nhat",
+                    "xe gia cao nhat",
+                    "mau gia cao nhat",
+                    "xe cao nhat",
+                    "gia cao nhat");
+
+            if (!asksCheapest && !asksMostExpensive)
+                return;
+
+            result.IsProductRankingQuery = true;
+            result.ProductRankingType = asksCheapest ? "min_price" : "max_price";
+
+            result.IntentType = "product_search";
+            result.RouteFlow = ChatFlowType.ProductSearch;
+            result.IsProductSearch = true;
+
+            result.IsDirectProductLookup = false;
+            result.IsOpenRecommendation = false;
+            result.IsFollowUp = false;
+            result.FollowUpType = null;
+            result.LookupField = null;
+            result.LookupTargetType = null;
+
+            result.HasDeterministicProductIntent = true;
+            result.IsOutOfScope = false;
+            result.IsNoise = false;
+        }
         private static void ResolveBrandAndCategoryConflicts(ParsedIntent result)
         {
             if (!string.IsNullOrWhiteSpace(result.Brand) &&
@@ -1485,6 +1862,13 @@ namespace Chatbot.API.Services
 
         private static void ParseBrand(string text, ParsedIntent result)
         {
+            var brandAlias = ResolveBrandAlias(text);
+            if (!string.IsNullOrWhiteSpace(brandAlias) &&
+                !result.ExcludedBrands.Contains(brandAlias))
+            {
+                result.Brand = brandAlias;
+                return;
+            }
             var fuzzyBrand = ResolveKnownBrandTypo(text);
             if (!string.IsNullOrWhiteSpace(fuzzyBrand) &&
                 !result.ExcludedBrands.Contains(fuzzyBrand))
@@ -1521,7 +1905,22 @@ namespace Chatbot.API.Services
                 result.Brand = "Piaggio";
             }
         }
+        private static string? ResolveBrandAlias(string text)
+        {
+            if (ContainsAny(text, "hoda", "honđa", "hon da"))
+                return "Honda";
 
+            if (ContainsAny(text, "yamha", "yamah", "yaamaha"))
+                return "Yamaha";
+
+            if (ContainsAny(text, "szuki", "suzki", "susuki"))
+                return "Suzuki";
+
+            if (ContainsAny(text, "piago", "piagio"))
+                return "Piaggio";
+
+            return null;
+        }
         private static void ParseExcludedBrand(string text, ParsedIntent result)
         {
 
@@ -1848,6 +2247,11 @@ namespace Chatbot.API.Services
         }
         private static void ParseComparisonFeature(string text, ParsedIntent result)
         {
+            if (ContainsAny(text, "may khoe", "khoe hon", "manh hon", "boc hon", "may manh"))
+            {
+                result.ComparisonFeature = "power";
+                return;
+            }
             if (ContainsAny(text, "cop rong", "de do", "chua do"))
             {
                 result.ComparisonFeature = "storage";
@@ -2001,35 +2405,135 @@ namespace Chatbot.API.Services
             if (string.IsNullOrWhiteSpace(text))
                 return false;
 
-            bool hasListVerb = ContainsAny(text,
-                "dua ra",
-                "liệt kê",
-                "liet ke",
-                "ke ra",
-                "cho xem",
-                "xem danh sach",
-                "danh sach",
-                "shop co",
-                "cua hang co",
+            text = Normalize(text);
+
+            bool hasRecommendationCue = ContainsAny(text,
+                "tu van",
+                "goi y",
+                "phu hop",
+                "nen mua",
+                "chon xe",
+                "chon cho",
+                "tim xe phu hop",
+                "xe nao tot",
+                "xe nao hop",
+                "dang mua",
+                "nen chon");
+
+            bool hasBudgetOrNeedCue =
+     Regex.IsMatch(text, @"\d+", RegexOptions.IgnoreCase) ||
+     ContainsAny(text,
+         "trieu",
+         "khoang",
+         "tam ",
+         "duoi",
+         "tren",
+         "toi da",
+         "it nhat",
+         "cho nam",
+         "cho nu",
+         "di hoc",
+         "di lam",
+         "di pho",
+         "di tour",
+         "di xa",
+         "tiet kiem xang",
+         "cop rong",
+         "de di",
+         "de lai",
+         "de chong chan",
+         "may khoe",
+         "cao cap",
+         "gia re");
+
+            // Có nhu cầu tư vấn / ngân sách / tiêu chí rõ thì KHÔNG coi là catalog list
+            if (hasRecommendationCue || hasBudgetOrNeedCue)
+                return false;
+
+            bool asksAllCatalog = ContainsAny(text,
+                "shop co nhung xe gi",
+                "shop co nhung xe nao",
+                "shop co xe gi",
+                "shop co xe nao",
+                "shop ban xe gi",
+                "shop ban nhung xe gi",
+                "cua hang co nhung xe gi",
+                "cua hang co nhung xe nao",
+                "cua hang co xe gi",
+                "cua hang co xe nao",
+                "cua hang ban xe gi",
+                "ben minh co nhung xe gi",
+                "ben minh co nhung xe nao",
+                "ben minh co xe gi",
+                "ben minh co xe nao",
+                "ben minh ban xe gi",
+                "ben minh ban nhung xe gi",
+                "ben shop co xe gi",
+                "co nhung xe gi",
                 "co nhung xe nao",
                 "co xe nao",
-                "nhung xe nao",
+                "co xe gi",
+                "liet ke xe",
+                "danh sach xe",
                 "tat ca xe",
-                "toan bo xe");
+                "toan bo xe",
+                "cho xem xe",
+                "xem cac xe",
+                "xem danh sach xe");
 
-            bool hasProductSignal = ContainsAny(text,
-                "xe",
-                "xe may",
-                "mau",
-                "san pham",
-                "shop",
-                "cua hang");
+            bool asksBrandList = ContainsAny(text,
+                "co cac hang nao",
+                "co nhung hang nao",
+                "co hang nao",
+                "shop co hang gi",
+                "shop co hang nao",
+                "ben minh co hang gi",
+                "ben minh co hang nao",
+                "cac hang xe",
+                "danh sach hang",
+                "liet ke hang",
+                "hang xe nao",
+                "nhung hang nao");
 
-            bool hasFilterSignal =
-                ContainsAny(text, "tu", "den", "khoang", "tam", "duoi", "tren", "trieu", "xe ga", "xe so", "con tay") ||
-                Regex.IsMatch(text, @"\d+", RegexOptions.IgnoreCase);
+            bool asksBrandProducts =
+                Regex.IsMatch(text, @"\b(honda|yamaha|suzuki|sym|piaggio)\b\s+(co\s+)?(xe|mau|san pham)\s+(nao|gi)\b", RegexOptions.IgnoreCase) ||
+                Regex.IsMatch(text, @"\b(liet ke|danh sach|cho xem|xem)\s+(xe|mau|san pham)\s+(honda|yamaha|suzuki|sym|piaggio)\b", RegexOptions.IgnoreCase) ||
+                Regex.IsMatch(text, @"\bxe\s+(honda|yamaha|suzuki|sym|piaggio)\b", RegexOptions.IgnoreCase) ||
+                Regex.IsMatch(text, @"\b(honda|yamaha|suzuki|sym|piaggio)\s+co\s+xe\s+nao\b", RegexOptions.IgnoreCase);
 
-            return hasListVerb && (hasProductSignal || hasFilterSignal);
+            bool asksCategoryProducts =
+                ContainsAny(text,
+                    "cho xem xe tay ga",
+                    "cho xem xe ga",
+                    "cho xem xe so",
+                    "cho xem xe con tay",
+                    "liet ke xe tay ga",
+                    "liet ke xe ga",
+                    "liet ke xe so",
+                    "liet ke xe con tay",
+                    "danh sach xe tay ga",
+                    "danh sach xe ga",
+                    "danh sach xe so",
+                    "danh sach xe con tay",
+                    "xe so cua shop",
+"xe ga cua shop",
+"xe tay ga cua shop",
+"xe con tay cua shop",
+
+"shop co xe so",
+"shop co xe ga",
+"shop co xe tay ga",
+"shop co xe con tay",
+
+"co xe so khong",
+"co xe ga khong",
+"co xe tay ga khong",
+"co xe con tay khong") ||
+               Regex.IsMatch(text,
+    @"^xe\s+(tay ga|ga|so|con tay)(\s+cua\s+shop)?$",
+    RegexOptions.IgnoreCase);
+
+            return asksAllCatalog || asksBrandList || asksBrandProducts || asksCategoryProducts;
         }
         private static bool LooksLikeProductSearch(string text, ParsedIntent result)
         {
@@ -2080,7 +2584,31 @@ namespace Chatbot.API.Services
 
             return hasHardSearchConstraint;
         }
+        private static bool LooksLikeImplicitCompareBetweenProducts(string text, ParsedIntent result)
+        {
+            if (result?.MentionedProducts == null)
+                return false;
 
+            var productCount = result.MentionedProducts
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count();
+
+            if (productCount < 2)
+                return false;
+
+            return ContainsAny(text,
+                " voi ",
+                " với ",
+                " va ",
+                " và ",
+                " hay ",
+                " so voi ",
+                " so sánh",
+                " so sanh",
+                "khac nhau",
+                "khác nhau");
+        }
         private static bool LooksLikeOpenRecommendation(string text, ParsedIntent result)
         {
             if (result.IsDirectProductLookup || result.IsOrderLookup || result.IsGreeting || result.IsOutOfScope)
@@ -2535,8 +3063,11 @@ namespace Chatbot.API.Services
                     text.Contains("don") ||
                     text.Contains("air") ||
                     text.Contains("latte") ||
-                    text.Contains("future") ||
-                    text.Contains("wave");
+                  text.Contains("future") ||
+text.Contains("wave") ||
+text.Contains("vespa") ||
+text.Contains("primavera") ||
+text.Contains("piaggio");
 
                 if (!knownUsefulToken)
                 {
@@ -2744,6 +3275,202 @@ namespace Chatbot.API.Services
             }
 
             return null;
+        }
+        private static bool HasProductReferencePronoun(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            return ContainsAny(text,
+                "xe nay",
+                "xe do",
+                "xe kia",
+                "mau nay",
+                "mau do",
+                "mau kia",
+                "con nay",
+                "con do",
+                "con kia",
+                "no ");
+        }
+        private static bool LooksLikeBrandCatalogSearchRequest(string text, ParsedIntent result)
+        {
+            if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(result.Brand))
+                return false;
+
+            return ContainsAny(text,
+                "con honda", "còn honda",
+                "con yamaha", "còn yamaha",
+                "con suzuki", "còn suzuki",
+                "con sym", "còn sym",
+                "con piaggio", "còn piaggio",
+                "honda nao", "yamaha nao", "suzuki nao", "sym nao", "piaggio nao",
+                "cho xem them honda", "cho xem thêm honda",
+                "cho xem them yamaha", "cho xem thêm yamaha",
+                "cho xem them suzuki", "cho xem thêm suzuki",
+                "cho xem them sym", "cho xem thêm sym",
+                "cho xem them piaggio", "cho xem thêm piaggio");
+        }
+        private static string? InferProductAttributeLookupField(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return null;
+
+            if (ContainsAny(text, "abs", "phanh abs", "chong bo cung phanh"))
+                return "abs";
+
+            if (ContainsAny(text, "may khoe", "dong co khoe", "boc khong", "chay khoe", "khoe khong"))
+                return "engine_strength";
+            if (ContainsAny(text,
+    "hop voi ai",
+    "phu hop voi ai",
+    "danh cho ai",
+    "ai nen mua",
+    "ai nen di",
+    "phu hop doi tuong nao",
+    "doi tuong nao phu hop"))
+            {
+                return "suitability";
+            }
+            if (ContainsAny(text,
+     "hang gi",
+     "hang nao",
+     "cua hang nao",
+     "thuoc hang nao",
+     "xe ben tren la hang gi",
+     "xe tren la hang gi",
+     "xe nay la hang gi",
+     "mau nay la hang gi"))
+            {
+                return "brand";
+            }
+
+            if (ContainsAny(text, "loai xe gi", "dong xe gi", "loai gi", "dong gi"))
+                return "category";
+
+            if (!LooksLikePickBestRequest(text) &&
+     !ContainsAny(text, "chon mau nao", "chot mau nao", "lay mau nao", "mau nao nen lay") &&
+     ContainsAny(text, "mau gi", "co mau", "mau sac", "mau xe"))
+            {
+                return "color";
+            }
+
+            return null;
+        }
+        private static bool TryBuildSimpleRefinementIntent(string text, ParsedIntent result)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            bool hasExclude =
+                result.ExcludedBrands.Any() ||
+                result.ExcludedProducts.Any() ||
+                result.ExcludedCategories.Any();
+
+            bool hasSoftRefinement =
+                ContainsAny(text,
+                    "dep hon",
+                    "xe dep hon",
+                    "may khoe hon",
+                    "may khoe",
+                    "khoe hon",
+                    "manh hon",
+                    "boc hon",
+                    "em hon",
+                    "tiet kiem xang hon",
+                    "tiet kiem xang",
+                    "it hao xang hon",
+                    "cop rong hon",
+                    "cop rong",
+                    "de di hon",
+                    "de chong chan hon",
+                    "ben hon",
+                    "nhe hon",
+                    "gon hon");
+
+            bool hasSimpleBudgetFollowUp =
+                LooksLikeBudgetFragment(text) &&
+                (
+                    text.StartsWith("khoang ") ||
+                    text.StartsWith("tam ") ||
+                    text.StartsWith("quanh ") ||
+                    text.Contains("cung duoc") ||
+                    text.Contains("cũng được")
+                );
+
+            if (!hasExclude && !hasSoftRefinement && !hasSimpleBudgetFollowUp)
+                return false;
+
+            result.IntentType = "refine";
+            result.RouteFlow = ChatFlowType.Refinement;
+            result.IsFollowUp = true;
+            result.KeepConstraints = true;
+            result.HasFreshConsultationSignal = false;
+            result.HasExpandRecommendationSignal = false;
+            result.HasNarrowRefinementSignal = true;
+            result.HasDeterministicProductIntent = true;
+
+            if (hasExclude)
+            {
+                result.FollowUpType = "exclude";
+            }
+            else if (hasSimpleBudgetFollowUp)
+            {
+                result.FollowUpType = "budget_refinement";
+                result.HasExpandRecommendationSignal = true;
+            }
+            else
+            {
+                result.FollowUpType = "soft_preference";
+            }
+
+            if (ContainsAny(text, "may khoe", "khoe hon", "manh hon", "boc hon"))
+            {
+                result.ComparisonFeature = "power";
+            }
+            else if (ContainsAny(text, "cop rong", "de do", "chua do"))
+            {
+                result.ComparisonFeature = "storage";
+                result.WantsLargeStorage = true;
+            }
+            else if (ContainsAny(text, "tiet kiem xang", "it hao xang", "it ton xang"))
+            {
+                result.ComparisonFeature = "fuel_saving";
+                result.WantsFuelSaving = true;
+            }
+            else if (ContainsAny(text, "em hon", "di em"))
+            {
+                result.ComparisonFeature = "ride_comfort";
+            }
+            else if (ContainsAny(text, "dep hon", "xe dep hon", "thoi trang hon", "sang hon"))
+            {
+                result.RequestedStyles.Add("elegant");
+            }
+
+            return true;
+        }
+        private static bool LooksLikeBrandInventoryQuestion(string text)
+        {
+            text = Normalize(text);
+
+            return ContainsAny(text,
+                "co cac hang nao",
+                "co nhung hang nao",
+                "shop co cac hang nao",
+                "shop co nhung hang nao",
+                "shop co hang nao",
+                "shop co hang gi",
+                "shop ban hang nao",
+                "ben minh co hang nao",
+                "ben minh co hang gi",
+                "ben minh ban hang nao",
+                "cua hang co hang nao",
+                "cua hang co hang gi",
+                "danh sach hang",
+                "liet ke hang",
+                "cac hang xe",
+                "nhung hang xe",
+                "hang xe nao");
         }
     }
 }

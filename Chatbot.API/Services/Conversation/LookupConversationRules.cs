@@ -108,8 +108,6 @@ namespace Chatbot.API.Services.Conversation
                 text.Contains("cua hang nao") ||
                 text.Contains("của hãng") ||
                 text.Contains("cua hang") ||
-                text.Contains("hãng nào") ||
-                text.Contains("hang nao") ||
                 text.Contains("thuộc hãng nào") ||
                 text.Contains("thuoc hang nao") ||
                 text.Contains("của thương hiệu nào") ||

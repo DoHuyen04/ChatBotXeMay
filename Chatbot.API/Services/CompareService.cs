@@ -5,7 +5,6 @@ using Chatbot.API.Models.Intent;
 using Chatbot.API.Models.Responses;
 using Chatbot.API.Models.ToolApi;
 using Chatbot.API.Services.Interfaces;
-using System.Text.RegularExpressions;
 
 namespace Chatbot.API.Services
 {
@@ -56,17 +55,19 @@ namespace Chatbot.API.Services
                 ["shark mini"] = "SYM Shark Mini"
             };
 
-        public CompareService(
-            IWebBanXeMayToolClient toolClient,
-            IConversationPreferenceService conversationPreferenceService,
-            ILogger<CompareService> logger)
-        {
-            _toolClient = toolClient;
-            _conversationPreferenceService = conversationPreferenceService;
-            _logger = logger;
-        }
+        public CompareService(
+         IWebBanXeMayToolClient toolClient,
+         IConversationPreferenceService conversationPreferenceService,
+         ILogger<CompareService> logger,
+         IRagService ragService)
+        {
+            _toolClient = toolClient;
+            _conversationPreferenceService = conversationPreferenceService;
+            _logger = logger;
+            _ragService = ragService;
+        }
 
-        public async Task<ChatResponse?> CompareAsync(
+        public async Task<ChatResponse?> CompareAsync(
             string conversationId,
             string normalizedMessage,
             ParsedIntent intent,
@@ -74,12 +75,18 @@ namespace Chatbot.API.Services
         {
             var effectiveIntent = intent ?? new ParsedIntent();
             var effectiveProfile = profile ?? new CustomerPreferenceProfile();
-
-            if (LooksLikePickOneRequest(normalizedMessage))
-            {
-                return null;
-            }
-            bool wantsCompareAll = LooksLikeCompareAllRequest(normalizedMessage);
+            if (LooksLikeAlternativeOptionRequest(normalizedMessage))
+            {
+                return null;
+            }
+            if (LooksLikePickOneRequest(normalizedMessage) &&
+           !(effectiveProfile.HasActiveCompareContext &&
+             effectiveProfile.LastComparedProducts != null &&
+             effectiveProfile.LastComparedProducts.Count >= 2))
+            {
+                return null;
+            }
+            bool wantsCompareAll = LooksLikeCompareAllRequest(normalizedMessage);
             if (LooksLikeAlternativeRecommendationRequest(normalizedMessage) &&
      !LooksLikeComparePriceFollowUp(normalizedMessage, effectiveIntent, effectiveProfile))
             {
@@ -114,11 +121,11 @@ namespace Chatbot.API.Services
                 (effectiveIntent.MentionedProducts == null || effectiveIntent.MentionedProducts.Count < 2);
 
             bool shouldForceFullCompareReply = LooksLikeFullCompareQuestion(normalizedMessage);
-            if (targetNames.Count > 2 &&
-    !LooksLikeCompareAllRequest(normalizedMessage) &&
-    !HasOrdinalReferenceInMessage(normalizedMessage) &&
-    !HasExplicitProductNameInMessage(normalizedMessage))
-            {
+            if (targetNames.Count > 2 &&
+           !LooksLikeCompareAllRequest(normalizedMessage) &&
+           !HasOrdinalReferenceInMessage(normalizedMessage) &&
+           !HasExplicitProductNameInMessage(normalizedMessage))
+            {
                 return new ChatResponse
                 {
                     Success = true,
@@ -201,10 +208,10 @@ namespace Chatbot.API.Services
             latestProfile.ActiveFlow = ChatFlowType.Compare;
             latestProfile.HasActiveRecommendationContext = false;
             latestProfile.UpdatedAtUtc = DateTime.UtcNow;
-            var resolvedFeatureForMulti =
-      ResolveComparisonFeature(intent, normalizedMessage)
-      ?? DetectFeature(normalizedMessage)
-      ?? InferFeatureFromMessageOnly(normalizedMessage);
+            var resolvedFeatureForMulti =
+           ResolveComparisonFeature(effectiveIntent, normalizedMessage)
+           ?? DetectFeature(normalizedMessage)
+           ?? InferFeatureFromMessageOnly(normalizedMessage);
 
             // XỬ LÝ KHI SO SÁNH TỪ 3 XE TRỞ LÊN
             if (matchedProducts.Count >= 3)
@@ -299,19 +306,23 @@ namespace Chatbot.API.Services
             var questionKind = DetectCompareQuestionKind(normalizedMessage, effectiveIntent);
 
             string? ragContext = null;
-            try
+
+            if (ShouldUseRagForCompare(normalizedMessage))
             {
-                // Giữ lại logic gọi RAG của nhánh voice để bot thông minh hơn
-                var ragQuery = BuildRagCompareQuery(first, second, effectiveIntent, effectiveProfile, normalizedMessage);
-                var ragResult = await _ragService.QueryAsync(ragQuery, topK: 4);
-                if (ragResult?.Success == true && !string.IsNullOrWhiteSpace(ragResult.Context))
+                try
                 {
-                    ragContext = ragResult.Context;
+                    var ragQuery = BuildRagCompareQuery(first, second, effectiveIntent, effectiveProfile, normalizedMessage);
+                    var ragResult = await _ragService.QueryAsync(ragQuery, topK: 4);
+
+                    if (ragResult?.Success == true && !string.IsNullOrWhiteSpace(ragResult.Context))
+                    {
+                        ragContext = ragResult.Context;
+                    }
                 }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "RAG compare failed. ConversationId: {ConversationId}", conversationId);
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "RAG compare failed. ConversationId: {ConversationId}", conversationId);
+                }
             }
 
             // Dùng biến đã tính toán ở phía trên cho tối ưu hiệu năng
@@ -530,20 +541,40 @@ text.Contains("cac xe vua tu van")
                 .Where(x => x.Length >= 3 && x is not ("honda" or "yamaha" or "suzuki" or "piaggio" or "sym"));
         }
 
-        private static List<string> ResolveComparisonTargets(ParsedIntent intent, CustomerPreferenceProfile profile, string message)
-        {
-            var candidates = new List<string>();
-            var ordinalProducts = ResolveOrdinalProductReferences(message, profile);
-            if (ordinalProducts.Count > 0)
-                candidates.AddRange(ordinalProducts);
-            bool hasOrdinalReference = ordinalProducts.Count > 0;
-            bool wantsCompareAll = LooksLikeCompareAllRequest(message);
-            
-            bool explicitProductMention = HasExplicitProductNameInMessage(message);
-            bool featureFollowUp = DetectFeature(message) != null;
+        private static List<string> ResolveComparisonTargets(
+        ParsedIntent intent,
+        CustomerPreferenceProfile profile,
+        string message)
+        {
+            var candidates = new List<string>();
 
-            // 1. Lấy logic từ nhánh Voice: Giải quyết các tham chiếu thông minh (VD: "xe đầu tiên", "xe số 3")
-            // CHỈ gọi khi KHÔNG phải wantsCompareAll - vì "so sánh cả xe trên" phải dùng CurrentRecommendedProducts
+            var ordinalProducts = ResolveOrdinalProductReferences(message, profile);
+
+            if (ordinalProducts.Count > 0)
+                candidates.AddRange(ordinalProducts);
+
+            bool hasOrdinalReference = ordinalProducts.Count > 0;
+            bool wantsCompareAll = LooksLikeCompareAllRequest(message);
+
+            if (hasOrdinalReference && ordinalProducts.Count >= 2)
+            {
+                return ordinalProducts
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Select(NormalizeProductCandidate)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(2)
+                    .ToList();
+            }
+
+            bool explicitProductMention = HasExplicitProductNameInMessage(message);
+
+            var resolvedFeatureForTarget =
+                DetectFeature(message) ??
+                ResolveComparisonFeature(intent, message) ??
+                InferFeatureFromMessageOnly(message);
+
+            bool featureFollowUp = resolvedFeatureForTarget != null;
+
             if (!wantsCompareAll)
             {
                 var referencedRecommendedProducts = ResolveRecommendationListReferences(message, profile);
@@ -552,6 +583,7 @@ text.Contains("cac xe vua tu van")
                     candidates.AddRange(referencedRecommendedProducts);
                 }
             }
+
 
             // 2. Lấy logic Fallback từ nhánh HEAD: Trả lời tiếp nối khi hỏi trống không về tính năng
             if (candidates.Count == 0 &&
@@ -583,27 +615,24 @@ text.Contains("cac xe vua tu van")
                 }
             }
 
-            // Khi wantsCompareAll = true, chỉ dùng CurrentRecommendedProducts, không thêm sản phẩm khác
             if (wantsCompareAll)
             {
-                // Chỉ dùng CurrentRecommendedProducts - danh sách gần nhất từ message 2
-                // KHÔNG thêm MentionedProducts vì "so sánh cả xe trên" phải so sánh đúng danh sách hiện tại
                 if (profile?.CurrentRecommendedProducts != null && profile.CurrentRecommendedProducts.Count >= 2)
                     candidates.AddRange(profile.CurrentRecommendedProducts);
-                // Nếu CurrentRecommendedProducts không đủ 2 sản phẩm, KHÔNG fall back
-                // vì "so sánh cả xe trên" phải là so sánh đúng danh sách hiện tại
-                
-                // Trả về ngay sau khi xử lý wantsCompareAll
-                var compareAllDistinct = candidates
-                    .Where(x => !string.IsNullOrWhiteSpace(x))
-                    .Select(NormalizeProductCandidate)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-                return compareAllDistinct;
+                var compareAllProducts = candidates
+    .Where(x => !string.IsNullOrWhiteSpace(x))
+    .Select(NormalizeProductCandidate)
+    .Take(5)
+    .ToList();
+
+                return compareAllProducts;
             }
 
-            // Xử lý các trường hợp KHÔNG phải wantsCompareAll
-            if (intent?.MentionedProducts != null && intent.MentionedProducts.Count > 0)
+            if (
+    !hasOrdinalReference &&
+    intent?.MentionedProducts != null &&
+    intent.MentionedProducts.Count > 0
+)
             {
                 candidates.AddRange(intent.MentionedProducts);
             }
@@ -703,16 +732,17 @@ text.Contains("cac xe vua tu van")
             var wordIndexes = new Dictionary<string, int>
             {
                 ["mot"] = 1,
+                ["nhat"] = 1,
                 ["hai"] = 2,
+                ["nhi"] = 2,
                 ["ba"] = 3,
                 ["bon"] = 4,
                 ["tu"] = 4,
                 ["nam"] = 5
             };
-
             foreach (var (word, oneBasedIndex) in wordIndexes)
             {
-                if (Regex.IsMatch(text, $@"\b(?:thu|so)\s+{word}\b"))
+                if (Regex.IsMatch(text, $@"\b(?:xe|mau|con)?\s*(?:thu|so)?\s*{word}\b"))
                     Add(oneBasedIndex);
             }
 
@@ -939,10 +969,23 @@ text.Contains("cac xe vua tu van")
             if (text.Contains("di pho") || text.Contains("do thi") || text.Contains("noi thanh"))
                 return "city_fit";
 
-            if (text.Contains("nen chon") || text.Contains("nen mua") || text.Contains("chon xe nao") || text.Contains("chon mau nao"))
-                return "decide_best";
+            if (text.Contains("nen chon") ||
+           text.Contains("nen mua") ||
+           text.Contains("chon xe nao") ||
+           text.Contains("chon mau nao") ||
+           text.Contains("chon 1") ||
+           text.Contains("chon mot") ||
+           text.Contains("lay 1") ||
+           text.Contains("lay mot") ||
+           text.Contains("chot 1") ||
+           text.Contains("chot mot") ||
+           text.Contains("chon gi") ||
+           text.Contains("chon giup"))
+            {
+                return "decide_best";
+            }
 
-            if (text.Contains("di xa") || text.Contains("duong dai") || text.Contains("phuot"))
+            if (text.Contains("di xa") || text.Contains("duong dai") || text.Contains("phuot"))
                 return "distance_fit";
 
             if (text.Contains("ben") || text.Contains("it hong") || text.Contains("de bao duong") || text.Contains("phu tung"))
@@ -964,6 +1007,7 @@ text.Contains("cac xe vua tu van")
             return rawFeature switch
             {
                 "decide_best" => "decide_best",
+                "decision" => "decide_best",
                 "storage" => "storage",
                 "large_storage" => "storage",
                 "cop_rong" => "storage",
@@ -1002,8 +1046,22 @@ text.Contains("cac xe vua tu van")
             Price = 1,
             Feature = 2
         }
+        private static bool ShouldUseRagForCompare(string message)
+        {
+            var text = NormalizeText(message);
 
-        private static string BuildRagCompareQuery(
+            return text.Contains("bao hanh") ||
+                   text.Contains("bao duong") ||
+                   text.Contains("tra gop") ||
+                   text.Contains("giay to") ||
+                   text.Contains("thu tuc") ||
+                   text.Contains("chinh sach") ||
+                   text.Contains("bao hiem") ||
+                   text.Contains("giao hang") ||
+                   text.Contains("dang ky") ||
+                   text.Contains("bien so");
+        }
+        private static string BuildRagCompareQuery(
             ProductSummaryDto first,
             ProductSummaryDto second,
             ParsedIntent intent,
@@ -1296,7 +1354,138 @@ text.Contains("cac xe vua tu van")
 
             return "ưu điểm là có mức giá đáng cân nhắc; nhược điểm là cần đối chiếu thêm theo nhu cầu cụ thể.";
         }
-        private static string BuildDeterministicCompareReply(
+        private static List<string> BuildFeatureFocusedMiniComparison(
+    ProductSummaryDto first,
+    ProductSummaryDto second,
+    string feature)
+        {
+            var lines = new List<string>();
+
+            switch (feature)
+            {
+                case "work_fit":
+                    lines.Add($"- **{first.Ten}**: {BuildWorkShortReason(first)}");
+                    lines.Add($"- **{second.Ten}**: {BuildWorkShortReason(second)}");
+                    break;
+
+                case "school_fit":
+                    lines.Add($"- **{first.Ten}**: {BuildSchoolShortReason(first)}");
+                    lines.Add($"- **{second.Ten}**: {BuildSchoolShortReason(second)}");
+                    break;
+
+                case "power":
+                    lines.Add($"- **{first.Ten}**: {BuildPowerShortReason(first)}");
+                    lines.Add($"- **{second.Ten}**: {BuildPowerShortReason(second)}");
+                    break;
+
+                case "fuel_saving":
+                    lines.Add($"- **{first.Ten}**: {BuildFuelShortReason(first)}");
+                    lines.Add($"- **{second.Ten}**: {BuildFuelShortReason(second)}");
+                    break;
+
+                case "easy_control":
+                case "low_seat":
+                    lines.Add($"- **{first.Ten}**: {BuildEasyControlShortReason(first)}");
+                    lines.Add($"- **{second.Ten}**: {BuildEasyControlShortReason(second)}");
+                    break;
+
+                case "female_fit":
+                    lines.Add($"- **{first.Ten}**: {BuildFemaleShortReason(first)}");
+                    lines.Add($"- **{second.Ten}**: {BuildFemaleShortReason(second)}");
+                    break;
+
+                default:
+                    lines.Add($"- **{first.Ten}**: {BuildHighlight(first)}.");
+                    lines.Add($"- **{second.Ten}**: {BuildHighlight(second)}.");
+                    break;
+            }
+
+            return lines;
+        }
+        private static string BuildWorkShortReason(ProductSummaryDto product)
+        {
+            var name = product.Ten ?? string.Empty;
+
+            if (ContainsAny(name, "Vision"))
+                return "gọn, dễ đi phố, giá mềm hơn nên hợp đi làm hằng ngày trong nội thành.";
+            if (ContainsAny(name, "Air Blade"))
+                return "máy khỏe và chạy đầm hơn, hợp nếu đi làm xa hơn hoặc thích cảm giác chắc xe.";
+            if (ContainsAny(name, "Future", "Wave", "Sirius"))
+                return "bền, tiết kiệm và chi phí dùng thấp, hợp đi làm đều đặn.";
+            if (ContainsAny(name, "Freego", "Lead"))
+                return "tiện dụng, cốp ổn và hợp nhu cầu đi làm hằng ngày.";
+            if (ContainsAny(name, "Winner", "Exciter", "Raider"))
+                return "máy khỏe nhưng không tiện bằng xe ga/xe số phổ thông khi đi làm trong phố.";
+
+            return "dùng đi làm được, nhưng nên cân nhắc thêm độ tiện dụng, chi phí và quãng đường.";
+        }
+
+        private static string BuildSchoolShortReason(ProductSummaryDto product)
+        {
+            var name = product.Ten ?? string.Empty;
+
+            if (ContainsAny(name, "Vision", "Janus", "Zip"))
+                return "nhỏ gọn, dễ gửi xe, dễ chạy và khá hợp học sinh/sinh viên.";
+            if (ContainsAny(name, "Wave", "Sirius"))
+                return "giá mềm, tiết kiệm, chi phí nuôi thấp nên hợp đi học.";
+            if (ContainsAny(name, "Air Blade", "Lead", "SH", "PCX"))
+                return "dùng ổn nhưng giá và thân xe nhỉnh hơn, không phải lựa chọn tiết kiệm nhất cho đi học.";
+
+            return "có thể dùng đi học, nhưng nên cân nhắc thêm giá và độ dễ điều khiển.";
+        }
+
+        private static string BuildPowerShortReason(ProductSummaryDto product)
+        {
+            var name = product.Ten ?? string.Empty;
+
+            if (ContainsAny(name, "Air Blade", "Winner", "Exciter", "Raider", "PCX", "SH", "Vario"))
+                return "thiên về máy khỏe, chạy đầm và cảm giác bốc hơn.";
+            if (ContainsAny(name, "Vision", "Janus", "Latte", "Zip"))
+                return "thiên về nhẹ, dễ đi hơn là máy khỏe.";
+            if (ContainsAny(name, "Future", "Wave", "Sirius"))
+                return "bền và tiết kiệm, nhưng không phải nhóm ưu tiên máy bốc.";
+
+            return "cần thêm thông số động cơ thực tế để kết luận chính xác.";
+        }
+
+        private static string BuildFuelShortReason(ProductSummaryDto product)
+        {
+            var name = product.Ten ?? string.Empty;
+
+            if (ContainsAny(name, "Vision", "Wave", "Future", "Sirius", "Janus"))
+                return "thiên về tiết kiệm và chi phí vận hành dễ chịu.";
+            if (ContainsAny(name, "Air Blade", "SH", "PCX", "Winner", "Exciter"))
+                return "máy khỏe hơn nhưng thường không phải lựa chọn tiết kiệm nhất.";
+
+            return "mức tiết kiệm cần kiểm tra thêm theo phiên bản và cách sử dụng.";
+        }
+
+        private static string BuildEasyControlShortReason(ProductSummaryDto product)
+        {
+            var name = product.Ten ?? string.Empty;
+
+            if (ContainsAny(name, "Vision", "Janus", "Latte", "Zip", "Attila", "Shark"))
+                return "dáng gọn, dễ điều khiển và dễ làm quen.";
+            if (ContainsAny(name, "Air Blade", "Lead", "SH", "PCX"))
+                return "chạy đầm hơn nhưng thân xe to hơn, không gọn bằng nhóm xe nhỏ.";
+            if (ContainsAny(name, "Winner", "Exciter", "Raider"))
+                return "thiên thể thao, cần quen xe hơn, không phải lựa chọn dễ nhất.";
+
+            return "độ dễ đi nên kiểm tra thêm theo chiều cao và cảm giác ngồi.";
+        }
+
+        private static string BuildFemaleShortReason(ProductSummaryDto product)
+        {
+            var name = product.Ten ?? string.Empty;
+
+            if (ContainsAny(name, "Vision", "Latte", "Grande", "Janus", "Zip", "Attila", "Shark"))
+                return "dáng gọn, mềm và dễ hợp nhu cầu nữ hơn.";
+            if (ContainsAny(name, "Air Blade", "Winner", "Exciter", "Raider"))
+                return "cá tính và đầm hơn, nhưng không mềm/gọn bằng nhóm xe thiên nữ.";
+
+            return "cần cân nhắc thêm kiểu dáng, chiều cao yên và cảm giác điều khiển.";
+        }
+        private static string BuildDeterministicCompareReply(
       ProductSummaryDto first,
       ProductSummaryDto second,
       ParsedIntent intent,
@@ -1306,36 +1495,46 @@ text.Contains("cac xe vua tu van")
       bool isFollowUpCompare,
       string? resolvedFeature)
         {
+
             var detectedFeature = resolvedFeature ?? DetectFeature(normalizedMessage);
             var lines = new List<string>();
+            if (string.Equals(detectedFeature, "decide_best", StringComparison.OrdinalIgnoreCase))
+            {
+                return BuildConditionalPickOneReply(first, second);
+            }
+            if (!isFollowUpCompare)
+            {
+                lines.Add($"Mình so sánh nhanh **{first.Ten}** và **{second.Ten}** cho bạn:");
+                lines.Add("");
+            }
 
-            if (!isFollowUpCompare)
-            {
-                lines.Add($"Mình so sánh nhanh **{first.Ten}** và **{second.Ten}** cho bạn:");
-                lines.Add("");
-            }
+            bool shouldShowPriceLine =
+                string.IsNullOrWhiteSpace(detectedFeature) ||
+                string.Equals(detectedFeature, "price", StringComparison.OrdinalIgnoreCase) ||
+                !isFollowUpCompare;
 
-            bool shouldShowPriceLine =
-     string.IsNullOrWhiteSpace(detectedFeature) ||
-     string.Equals(detectedFeature, "price", StringComparison.OrdinalIgnoreCase) ||
-     !isFollowUpCompare;
+            if (shouldShowPriceLine)
+            {
+                if (first.Gia != second.Gia)
+                {
+                    var cheaper = first.Gia < second.Gia ? first : second;
+                    lines.Add($"- Về giá: **{cheaper.Ten}** mềm hơn ({cheaper.Gia:N0} VNĐ).");
+                }
+                else
+                {
+                    lines.Add($"- Về giá: hai mẫu đang ngang nhau ({first.Gia:N0} VNĐ).");
+                }
+            }
+            if (isFollowUpCompare && !string.IsNullOrWhiteSpace(detectedFeature))
+            {
+                lines.AddRange(BuildFeatureFocusedMiniComparison(first, second, detectedFeature));
+            }
+            else
+            {
+                lines.AddRange(BuildRealWorldComparison(first, second));
+            }
 
-            if (shouldShowPriceLine)
-            {
-                if (first.Gia != second.Gia)
-                {
-                    var cheaper = first.Gia < second.Gia ? first : second;
-                    lines.Add($"- Về giá: **{cheaper.Ten}** mềm hơn ({cheaper.Gia:N0} VNĐ).");
-                }
-                else
-                {
-                    lines.Add($"- Về giá: hai mẫu đang ngang nhau ({first.Gia:N0} VNĐ).");
-                }
-            }
-
-            lines.AddRange(BuildRealWorldComparison(first, second));
-
-            if (!string.IsNullOrWhiteSpace(detectedFeature))
+            if (!string.IsNullOrWhiteSpace(detectedFeature))
             {
                 lines.Add("");
                 lines.Add(BuildFeatureVerdict(first, second, detectedFeature, isFollowUpCompare));
@@ -1344,7 +1543,34 @@ text.Contains("cac xe vua tu van")
             lines.Add(BuildCompareScoreText(first, second, detectedFeature, intent, profile, normalizedMessage));
             return string.Join("\n", lines).Trim();
         }
-        private static List<string> BuildRealWorldComparison(ProductSummaryDto a, ProductSummaryDto b)
+        private static string BuildConditionalPickOneReply(ProductSummaryDto first, ProductSummaryDto second)
+        {
+            var cheaper = first.Gia <= second.Gia ? first : second;
+            var moreExpensive = cheaper.Id == first.Id ? second : first;
+
+            bool firstIsVision = ContainsAny(first.Ten, "Vision");
+            bool secondIsVision = ContainsAny(second.Ten, "Vision");
+            bool firstIsAirBlade = ContainsAny(first.Ten, "Air Blade");
+            bool secondIsAirBlade = ContainsAny(second.Ten, "Air Blade");
+
+            if ((firstIsVision && secondIsAirBlade) || (secondIsVision && firstIsAirBlade))
+            {
+                var vision = firstIsVision ? first : second;
+                var airBlade = firstIsAirBlade ? first : second;
+
+                return
+                    $"Nếu phải chọn 1 mẫu ngay thì mình sẽ chọn **{vision.Ten}** nếu bạn ưu tiên **giá dễ chịu, xe gọn, dễ đi hằng ngày**.\n\n" +
+                    $"Còn nếu bạn ưu tiên **máy khỏe hơn, chạy đầm hơn và đi xa ổn hơn**, thì **{airBlade.Ten}** đáng chọn hơn.\n\n" +
+                    $"Với nhu cầu phổ thông/chưa nói tiêu chí cụ thể, mình nghiêng nhẹ về **{vision.Ten}** vì dễ dùng và chi phí dễ chịu hơn.";
+            }
+
+            return
+                $"Nếu phải chọn 1 mẫu ngay thì mình cần biết bạn ưu tiên tiêu chí nào hơn.\n\n" +
+                $"- Nếu ưu tiên **giá dễ chịu / tiết kiệm chi phí**, mình nghiêng về **{cheaper.Ten}** ({cheaper.Gia:N0} VNĐ).\n" +
+                $"- Nếu ưu tiên **cảm giác xe tốt hơn / trang bị hơn**, có thể cân nhắc **{moreExpensive.Ten}**.\n\n" +
+                $"Bạn có thể nói thêm: **ưu tiên rẻ**, **máy khỏe**, **hợp nữ**, **đi làm**, hoặc **tiết kiệm xăng** để mình chốt chính xác hơn.";
+        }
+        private static List<string> BuildRealWorldComparison(ProductSummaryDto a, ProductSummaryDto b)
         {
             return new List<string>
     {
@@ -1374,7 +1600,9 @@ text.Contains("cac xe vua tu van")
             bool wantsEasy = feature == "low_seat" || feature == "easy_control";
             bool wantsPower = feature == "power";
             bool wantsCity = feature == "city_fit";
-            bool wantsDistance = feature == "distance_fit";
+            bool wantsWork = feature == "work_fit";
+            bool wantsSchool = feature == "school_fit";
+            bool wantsDistance = feature == "distance_fit";
             bool wantsDurability = feature == "durability";
             bool wantsValue = feature == "value";
             bool wantsDesign = feature == "design_fit";
@@ -1446,8 +1674,54 @@ text.Contains("cac xe vua tu van")
                     reasons.Add("gọn và hợp đi phố");
                 }
             }
+            if (wantsWork)
+            {
+                if (ContainsAny(product.Ten, "Vision", "Future", "Wave", "Sirius", "Freego", "Lead"))
+                {
+                    score += 1.8;
+                    reasons.Add("phù hợp đi làm hằng ngày");
+                }
 
-            if (wantsDistance)
+                if (ContainsAny(product.Ten, "Vision", "Future", "Wave", "Sirius"))
+                {
+                    score += 0.7;
+                    reasons.Add("chi phí dùng dễ chịu");
+                }
+
+                if (ContainsAny(product.Ten, "Air Blade", "Lead", "Freego"))
+                {
+                    score += 0.7;
+                    reasons.Add("đầm và tiện dụng hơn khi đi làm");
+                }
+
+                if (ContainsAny(product.Ten, "Winner", "Exciter", "Raider"))
+                {
+                    score -= 0.8;
+                    reasons.Add("không tiện bằng xe phổ thông khi đi làm trong phố");
+                }
+            }
+
+            if (wantsSchool)
+            {
+                if (ContainsAny(product.Ten, "Vision", "Wave", "Sirius", "Janus", "Zip"))
+                {
+                    score += 2.0;
+                    reasons.Add("dễ đi và hợp đi học");
+                }
+
+                if (product.Gia <= 35_000_000m)
+                {
+                    score += 0.8;
+                    reasons.Add("giá dễ tiếp cận");
+                }
+
+                if (ContainsAny(product.Ten, "Air Blade", "Lead", "SH", "PCX"))
+                {
+                    score -= 0.5;
+                    reasons.Add("giá và thân xe nhỉnh hơn nhóm đi học phổ thông");
+                }
+            }
+            if (wantsDistance)
             {
                 if (ContainsAny(product.Ten, "Air Blade", "Winner", "Exciter", "PCX", "SH"))
                 {
@@ -2040,16 +2314,57 @@ text.Contains("cac xe vua tu van")
             return isFollowUpCompare ? "Nếu xét riêng về **kiểu dáng** thì hai mẫu này khá gần nhau, chỉ khác ở việc một mẫu thiên thanh lịch hơn còn mẫu kia thiên thực dụng hơn." : "Nếu xét riêng về **kiểu dáng** thì hai mẫu này khá gần nhau, và thường sẽ khác nhau ở gu: một bên thiên thanh lịch hơn, một bên thiên thực dụng hơn.";
         }
 
-        private static string BuildWorkVerdict(ProductSummaryDto first, ProductSummaryDto second, bool isFollowUpCompare)
-        {
-            if (ContainsAny(first.Ten, "Air Blade", "Freego", "Future", "Vision") && !ContainsAny(second.Ten, "Air Blade", "Freego", "Future", "Vision"))
-                return isFollowUpCompare ? $"Nếu xét theo hướng **đi làm** thì **{first.Ten}** hợp hơn." : $"Nếu ưu tiên **đi làm hằng ngày** thì **{first.Ten}** hợp hơn.";
-            if (ContainsAny(second.Ten, "Air Blade", "Freego", "Future", "Vision") && !ContainsAny(first.Ten, "Air Blade", "Freego", "Future", "Vision"))
-                return isFollowUpCompare ? $"Nếu xét theo hướng **đi làm** thì **{second.Ten}** hợp hơn." : $"Nếu ưu tiên **đi làm hằng ngày** thì **{second.Ten}** hợp hơn.";
-            return isFollowUpCompare ? "Nếu xét theo hướng **đi làm** thì mình sẽ nghiêng về mẫu thực dụng và ổn định hơn." : "Nếu xét theo hướng **đi làm**, mình sẽ nghiêng về mẫu thực dụng và ổn định hơn trong hai xe này.";
-        }
+        private static string BuildWorkVerdict(ProductSummaryDto first, ProductSummaryDto second, bool isFollowUpCompare)
+        {
+            var firstScore = ScoreWorkCandidate(first);
+            var secondScore = ScoreWorkCandidate(second);
 
-        private static string BuildSchoolVerdict(ProductSummaryDto first, ProductSummaryDto second, bool isFollowUpCompare)
+            if (firstScore > secondScore)
+            {
+                return isFollowUpCompare
+                    ? $"Nếu dùng để **đi làm hằng ngày**, mình nghiêng về **{first.Ten}** hơn."
+                    : $"Nếu ưu tiên **đi làm hằng ngày**, mình nghiêng về **{first.Ten}** hơn.";
+            }
+
+            if (secondScore > firstScore)
+            {
+                return isFollowUpCompare
+                    ? $"Nếu dùng để **đi làm hằng ngày**, mình nghiêng về **{second.Ten}** hơn."
+                    : $"Nếu ưu tiên **đi làm hằng ngày**, mình nghiêng về **{second.Ten}** hơn.";
+            }
+
+            var cheaper = first.Gia <= second.Gia ? first : second;
+
+            return isFollowUpCompare
+                ? $"Nếu dùng để **đi làm hằng ngày**, hai mẫu đều ổn; mình nghiêng nhẹ về **{cheaper.Ten}** vì chi phí dễ chịu hơn."
+                : $"Nếu ưu tiên **đi làm hằng ngày**, hai mẫu đều ổn; mình nghiêng nhẹ về **{cheaper.Ten}** vì chi phí dễ chịu hơn.";
+        }
+
+        private static int ScoreWorkCandidate(ProductSummaryDto product)
+        {
+            var name = product.Ten ?? string.Empty;
+            var score = 0;
+
+            if (ContainsAny(name, "Vision", "Future", "Wave", "Sirius"))
+                score += 35;
+
+            if (ContainsAny(name, "Freego", "Lead", "Air Blade"))
+                score += 30;
+
+            if (ContainsAny(name, "SH", "PCX"))
+                score += 12;
+
+            if (ContainsAny(name, "Winner", "Exciter", "Raider"))
+                score -= 8;
+
+            if (product.Gia <= 35_000_000m)
+                score += 10;
+            else if (product.Gia <= 50_000_000m)
+                score += 5;
+
+            return score;
+        }
+        private static string BuildSchoolVerdict(ProductSummaryDto first, ProductSummaryDto second, bool isFollowUpCompare)
         {
             if (ContainsAny(first.Ten, "Vision", "Wave", "Sirius") && !ContainsAny(second.Ten, "Vision", "Wave", "Sirius"))
                 return isFollowUpCompare ? $"Nếu xét theo hướng **đi học / sinh viên** thì **{first.Ten}** dễ cân nhắc hơn." : $"Nếu ưu tiên **đi học / sinh viên** thì **{first.Ten}** dễ cân nhắc hơn.";
@@ -2107,7 +2422,9 @@ text.Contains("cac xe vua tu van")
             ["storage"] = new[] { "cop", "cop rong", "dung do", "mang do", "chua do" },
             ["fuel_saving"] = new[] { "tiet kiem xang", "hao xang", "it hao xang", "an xang" },
             ["power"] = new[] { "manh", "khoe", "may khoe", "boc", "tang toc" },
-            ["city_fit"] = new[] { "di pho", "do thi", "noi thanh", "linh hoat" },
+        ["work_fit"] = new[] { "di lam", "cong viec", "di lam hang ngay", "hop di lam" },
+        ["school_fit"] = new[] { "di hoc", "sinh vien", "hoc sinh" },
+        ["city_fit"] = new[] { "di pho", "do thi", "noi thanh", "linh hoat" },
             ["distance_fit"] = new[] { "di xa", "duong dai", "phuot", "di tour" },
             ["durability"] = new[] { "ben", "it hong", "de bao duong", "phu tung" },
             ["value"] = new[] { "dang mua", "gia tri", "kinh te", "hop tien", "on hon", "tot hon" },
@@ -2413,5 +2730,26 @@ text.Contains("cac xe vua tu van")
         {
             return (value ?? string.Empty).Replace("|", "/").Replace("\r", " ").Replace("\n", " ").Trim();
         }
-    }
+        private static bool LooksLikeAlternativeOptionRequest(string message)
+        {
+            var text = NormalizeText(message);
+
+            bool asksOther =
+                text.Contains("xe khac") ||
+                text.Contains("mau khac") ||
+                text.Contains("con khac") ||
+                text.Contains("lua chon khac") ||
+                text.Contains("con xe nao") ||
+                text.Contains("xe nao khac") ||
+                text.Contains("mau nao khac");
+
+            bool asksRelative =
+                text.Contains("re hon") ||
+                text.Contains("mem hon") ||
+                text.Contains("gia thap hon") ||
+                text.Contains("thap hon");
+
+            return asksOther && asksRelative;
+        }
+    }
 }

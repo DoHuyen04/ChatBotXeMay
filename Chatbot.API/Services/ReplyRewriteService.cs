@@ -54,7 +54,7 @@ namespace Chatbot.API.Services
                 };
 
                 using var rewriteCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                rewriteCts.CancelAfter(TimeSpan.FromSeconds(8));
+                rewriteCts.CancelAfter(TimeSpan.FromSeconds(2));
 
                 var response = await _openAIService.AskAsync(aiContext, rewriteCts.Token);
 
@@ -86,6 +86,16 @@ namespace Chatbot.API.Services
                 return true;
 
             var text = draftReply.Trim();
+            var bulletCount = BulletLineRegex.Matches(text).Count;
+            if (text.Contains("VNĐ", StringComparison.OrdinalIgnoreCase) &&
+    bulletCount >= 1)
+            {
+                return true;
+            }
+            if (bulletCount >= 2 && ProductNameRegex.Matches(text).Count >= 2)
+            {
+                return true;
+            }
             if (text.Contains("hiện có giá khoảng", StringComparison.OrdinalIgnoreCase) ||
     text.Contains("hiện vẫn còn hàng", StringComparison.OrdinalIgnoreCase) ||
     text.Contains("hiện đang hết hàng", StringComparison.OrdinalIgnoreCase) ||

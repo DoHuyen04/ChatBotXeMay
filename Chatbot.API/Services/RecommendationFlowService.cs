@@ -542,19 +542,94 @@ namespace Chatbot.API.Services
                     }
                 }
             }
-
             if (intent.IsFollowUp &&
-     string.Equals(intent.FollowUpType, "other_brand", StringComparison.OrdinalIgnoreCase))
+    string.Equals(intent.FollowUpType, "other_brand", StringComparison.OrdinalIgnoreCase))
             {
+                bool isBrandBrowsingContext =
+                    string.Equals(profile.ActiveFlow, ChatFlowType.ProductSearch, StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(profile.PreferredBrand) &&
+                    !profile.HasActiveRecommendationContext;
+
+                if (isBrandBrowsingContext)
+                {
+                    effective.IntentType = "product_search";
+                    effective.RouteFlow = ChatFlowType.ProductSearch;
+                    effective.IsFollowUp = true;
+                    effective.FollowUpType = "other_brand";
+
+                    effective.Brand = null;
+                    effective.Category = null;
+
+                    effective.PriceMin = null;
+                    effective.PriceMax = null;
+                    effective.TargetPrice = null;
+                    effective.FilterType = PriceFilterType.None;
+
+                    effective.ExcludedProducts.Clear();
+                    effective.ExcludedBrands.Clear();
+
+                    if (!string.IsNullOrWhiteSpace(profile.PreferredBrand))
+                        effective.ExcludedBrands.Add(profile.PreferredBrand);
+
+                    return effective;
+                }
+
+                // Giữ nguyên logic cũ cho luồng tư vấn
+                effective.IntentType = "refine";
+                effective.RouteFlow = ChatFlowType.Refinement;
+                effective.IsFollowUp = true;
+                effective.FollowUpType = "rerank_previous_list";
+                effective.KeepConstraints = true;
+
+                effective.PrefersFemaleStyle =
+                    effective.PrefersFemaleStyle ||
+                    profile.PrefersFemaleStyle;
+
+                effective.PrefersMaleStyle =
+                    effective.PrefersMaleStyle ||
+                    profile.PrefersMaleStyle;
+
+                effective.WantsEasyControl =
+                    effective.WantsEasyControl ||
+                    profile.WantsEasyControl;
+
+                effective.NeedsLowSeat =
+                    effective.NeedsLowSeat ||
+                    profile.NeedsLowSeat;
+
+                effective.WantsFuelSaving =
+                    effective.WantsFuelSaving ||
+                    profile.WantsFuelSaving;
+
+                effective.Target =
+                    FirstNonEmpty(effective.Target, profile.Target);
+
                 effective.Brand = null;
 
                 effective.ExcludedBrands ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                foreach (var productName in profile.LastRecommendedProducts ?? new List<string>())
+                var sourceProducts = new List<string>();
+
+                if (profile.CurrentRecommendedProducts?.Count > 0)
+                    sourceProducts.AddRange(profile.CurrentRecommendedProducts);
+
+                if (profile.LastRecommendedProducts?.Count > 0)
+                    sourceProducts.AddRange(profile.LastRecommendedProducts);
+
+                if (profile.BaseRecommendedProducts?.Count > 0)
+                    sourceProducts.AddRange(profile.BaseRecommendedProducts);
+
+                foreach (var productName in sourceProducts.Distinct(StringComparer.OrdinalIgnoreCase))
                 {
                     var brand = ExtractBrandFromProductName(productName);
                     if (!string.IsNullOrWhiteSpace(brand))
                         effective.ExcludedBrands.Add(brand);
+                }
+
+                foreach (var brand in effective.ExcludedBrands)
+                {
+                    if (!string.IsNullOrWhiteSpace(brand))
+                        profile.ExcludedBrands.Add(brand);
                 }
             }
             return effective;
@@ -889,18 +964,17 @@ namespace Chatbot.API.Services
                                 return false;
 
                             return !ContainsAny(name,
-                                "cub",
-                                "super cub",
-                                "125",
-                                "gd110",
-                                "axelo",
-                                "winner",
-                                "exciter",
-                                "raider",
-                                "sonic",
-                                "husky",
-                                "cbr",
-                                "rebel");
+    "cub",
+    "super cub",
+    "gd110",
+    "axelo",
+    "winner",
+    "exciter",
+    "raider",
+    "sonic",
+    "husky",
+    "cbr",
+    "rebel");
                         })
                         .ToList();
 
@@ -1490,7 +1564,11 @@ namespace Chatbot.API.Services
                 profile.PriceMin.HasValue ||
                 profile.PriceMax.HasValue ||
                 profile.TargetPrice.HasValue;
-
+            if (wantsFemale &&
+    string.Equals(category, "con tay", StringComparison.OrdinalIgnoreCase))
+            {
+                return "đáng cân nhắc nếu bạn thích kiểu cá tính hơn nhưng vẫn muốn xe trong tầm giá này";
+            }
             if (wantsFemale)
             {
                 return PickReasonByName(name,
@@ -1705,8 +1783,8 @@ namespace Chatbot.API.Services
         }
 
         private static (decimal? minPrice, decimal? maxPrice) ResolveRecommendationPriceRange(
-            ParsedIntent intent,
-            CustomerPreferenceProfile profile)
+     ParsedIntent intent,
+     CustomerPreferenceProfile profile)
         {
             decimal? minPrice = intent.PriceMin ?? profile.PriceMin;
             decimal? maxPrice = intent.PriceMax ?? profile.PriceMax;
@@ -1719,10 +1797,21 @@ namespace Chatbot.API.Services
                 minPrice = Math.Max(0, target - delta);
                 maxPrice = target + delta;
             }
+
+            bool hasExplicitHardPrice =
+                intent.FilterType == PriceFilterType.MaxOnly ||
+                intent.FilterType == PriceFilterType.MinOnly ||
+                intent.FilterType == PriceFilterType.Range;
+
+            if (hasExplicitHardPrice)
+            {
+                return (minPrice, maxPrice);
+            }
+
             bool isExpand =
-    intent.HasExpandRecommendationSignal ||
-    string.Equals(intent.FollowUpType, "expand", StringComparison.OrdinalIgnoreCase) ||
-    string.Equals(intent.FollowUpType, "expand_recommendation", StringComparison.OrdinalIgnoreCase);
+                intent.HasExpandRecommendationSignal ||
+                string.Equals(intent.FollowUpType, "expand", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(intent.FollowUpType, "expand_recommendation", StringComparison.OrdinalIgnoreCase);
 
             if (isExpand)
             {
@@ -1744,6 +1833,7 @@ namespace Chatbot.API.Services
                     intent.FilterType = PriceFilterType.Range;
                 }
             }
+
             return (minPrice, maxPrice);
         }
         private static (decimal? minPrice, decimal? maxPrice) RelaxPriceRangeForChangeProduct(

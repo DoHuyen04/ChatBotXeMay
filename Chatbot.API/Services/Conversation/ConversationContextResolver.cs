@@ -263,11 +263,13 @@ namespace Chatbot.API.Services.Conversation
                 string.Equals(intent.IntentType, "order_lookup", StringComparison.OrdinalIgnoreCase))
                 return true;
 
-            if ((intent.IsDirectProductLookup ||
-                 string.Equals(intent.IntentType, "product_lookup", StringComparison.OrdinalIgnoreCase)) &&
-                intent.MentionedProducts != null &&
-                intent.MentionedProducts.Count > 0)
+            if (intent.IsDirectProductLookup ||
+      string.Equals(intent.IntentType, "product_lookup", StringComparison.OrdinalIgnoreCase) ||
+      string.Equals(intent.RouteFlow, ChatFlowType.ProductLookup, StringComparison.OrdinalIgnoreCase) ||
+      string.Equals(intent.FollowUpType, "lookup_followup", StringComparison.OrdinalIgnoreCase))
+            {
                 return true;
+            }
 
             if ((intent.IsDirectCompare ||
                  string.Equals(intent.IntentType, "compare", StringComparison.OrdinalIgnoreCase)) &&
@@ -552,7 +554,33 @@ namespace Chatbot.API.Services.Conversation
                 return true;
 
             return FollowUpHeuristics.LooksLikeLookupFollowUp(normalizedMessage)
-                   || Regex.IsMatch(normalizedMessage ?? string.Empty, @"\b(thông số|thong so|chi tiết|chi tiet|giá bao nhiêu|gia bao nhieu|trả góp|tra gop|màu gì|mau gi|còn hàng|con hang)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        || Regex.IsMatch(
+            normalizedMessage ?? string.Empty,
+            @"\b(
+                thông số|
+                thong so|
+                chi tiết|
+                chi tiet|
+                giá bao nhiêu|
+                gia bao nhieu|
+                trả góp|
+                tra gop|
+                màu gì|
+                mau gi|
+                còn hàng|
+                con hang|
+                hãng nào|
+                hang nao|
+                thuộc hãng nào|
+                thuoc hang nao|
+                loại xe gì|
+                loai xe gi|
+                xe gì|
+                xe gi
+            )\b",
+            RegexOptions.IgnoreCase |
+            RegexOptions.IgnorePatternWhitespace |
+            RegexOptions.CultureInvariant);
         }
 
         private bool IsRecommendationFollowUp(ParsedIntent parsedIntent, string normalizedMessage)

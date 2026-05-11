@@ -1003,9 +1003,21 @@ namespace Chatbot.API.Services
                 ConversationId = id
             });
 
+            if (semanticResult == null)
+            {
+                profile.SemanticResult = null;
+                profile.LastSemanticResult = null;
+                profile.LastSemanticIntent = null;
+                profile.LastSemanticMeaning = null;
+                return Task.CompletedTask;
+            }
+
             profile.SemanticResult = semanticResult;
             profile.LastSemanticResult = semanticResult.Clone();
             profile.LastSemanticIntent = semanticResult.Intent;
+            profile.LastSemanticMeaning = semanticResult.NormalizedMeaning;
+
+            return Task.CompletedTask;
             profile.LastSemanticFlowType = semanticResult.FlowType;
             profile.LastSemanticMeaning = semanticResult.NormalizedMeaning;
             profile.LastIntentType = semanticResult.Intent;

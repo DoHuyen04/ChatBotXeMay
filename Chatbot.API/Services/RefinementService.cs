@@ -76,6 +76,40 @@ namespace Chatbot.API.Services
     "ENTER REFINEMENT => ConversationId={ConversationId}, Message={Message}",
     conversationId,
     normalizedMessage);
+            if (LooksLikeOtherBrandBrowsingQuestion(normalizedMessage) &&
+     string.Equals(intent.FollowUpType, "other_brand", StringComparison.OrdinalIgnoreCase) &&
+     !string.IsNullOrWhiteSpace(profile.PreferredBrand) &&
+     !LooksLikeRecommendationContext(profile))
+            {
+                var allResult = await _toolClient.GetProductsByFiltersAsync(
+                    brand: null,
+                    minPrice: null,
+                    maxPrice: null,
+                    category: null,
+                    take: 200);
+
+                var otherBrands = allResult?.Items?
+                    .Where(x => !string.IsNullOrWhiteSpace(x.ThuongHieu))
+                    .Select(x => x.ThuongHieu!.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Where(b => !string.Equals(b, profile.PreferredBrand, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(x => x)
+                    .ToList() ?? new List<string>();
+
+                if (otherBrands.Count > 0)
+                {
+                    return new ChatResponse
+                    {
+                        Success = true,
+                        ConversationId = conversationId,
+                        UsedAI = false,
+                        Reply =
+                            $"Ngoài **{profile.PreferredBrand}**, shop còn các hãng như:\n\n" +
+                            string.Join("\n", otherBrands.Select(x => $"- {x}")) +
+                            "\n\nBạn muốn xem hãng nào trước?"
+                    };
+                }
+            }
             if (LooksLikeRejectMotorbikeDomain(normalizedMessage))
             {
                 return new ChatResponse
@@ -99,7 +133,23 @@ namespace Chatbot.API.Services
             }
             if (profile.HasActiveCompareContext && profile.LastComparedProducts.Count >= 2)
             {
-                return null;
+                if (LooksLikeCheaperRequest(NormalizeText(normalizedMessage)) ||
+                    LooksLikeDifferentAlternativeRequest(NormalizeText(normalizedMessage)) ||
+                    LooksLikeBroaderAlternativeRequest(NormalizeText(normalizedMessage)))
+                {
+                    profile.CurrentRecommendedProducts = profile.LastComparedProducts
+                        .Where(x => !string.IsNullOrWhiteSpace(x))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    profile.LastRecommendedProducts = profile.CurrentRecommendedProducts.ToList();
+                    profile.BaseRecommendedProducts = profile.CurrentRecommendedProducts.ToList();
+                    profile.HasActiveRecommendationContext = true;
+                }
+                else
+                {
+                    return null;
+                }
             }
 
             var activeRecommendedProducts =
@@ -148,7 +198,7 @@ namespace Chatbot.API.Services
     string.Join(" | ", previousProducts.Select(x => $"{x.Ten}:{x.Gia:N0}")));
 
             EnrichIntentFromFollowUp(normalizedMessage, intent);
-
+            MergeRecommendationContextForRefinement(normalizedMessage, intent, profile);
             CarryForwardProfileConstraintsForRefinement(intent, profile);
             ApplySmartRetryBehavior(intent, profile);
 
@@ -668,7 +718,7 @@ namespace Chatbot.API.Services
                     normalizedMessage,
                     item => BuildSimpleRefineReason(item, intent, signals));
 
-                var reply = await _replyRewriteService.RewriteAsync(normalizedMessage, draftReply);
+                var reply = await RewriteIfEnabledAsync(normalizedMessage, draftReply);
 
                 return new ChatResponse
                 {
@@ -741,7 +791,7 @@ namespace Chatbot.API.Services
                 normalizedMessage,
                 item => BuildSimpleRefineReason(item, intent, signals));
 
-            var softReply = await _replyRewriteService.RewriteAsync(normalizedMessage, softDraftReply);
+            var softReply = await RewriteIfEnabledAsync(normalizedMessage, softDraftReply);
 
             return new ChatResponse
             {
@@ -777,7 +827,7 @@ namespace Chatbot.API.Services
             if (filteredList.Count == 0)
             {
                 var draftNoMatch = _replyStyleService.BuildRefinementNoMatchReply(intent);
-                var noMatchReply = await _replyRewriteService.RewriteAsync(normalizedMessage, draftNoMatch);
+                var noMatchReply = await RewriteIfEnabledAsync(normalizedMessage, draftNoMatch);
 
                 return new ChatResponse
                 {
@@ -859,7 +909,7 @@ namespace Chatbot.API.Services
                 normalizedMessage,
                 item => BuildSimpleRefineReason(item, intent, signals));
 
-            var reply = await _replyRewriteService.RewriteAsync(normalizedMessage, draftReply);
+            var reply = await RewriteIfEnabledAsync(normalizedMessage, draftReply);
 
             return new ChatResponse
             {
@@ -1041,6 +1091,15 @@ namespace Chatbot.API.Services
                     .ThenByDescending(x => x.Gia)
                     .ToList();
             }
+            if (signals.PreferStrongerEngine)
+            {
+                return items
+                    .OrderByDescending(x => GetEngineStrengthScore(x))
+                    .ThenByDescending(x => x.Gia)
+                    .ThenByDescending(x => x.SoLuong)
+                    .ToList();
+            }
+
             if (signals.PreferCheaper || signals.PreferMoreExpensive)
             {
                 return items;
@@ -1056,7 +1115,45 @@ namespace Chatbot.API.Services
 
             return items;
         }
+        private static int GetEngineStrengthScore(ProductSummaryDto item)
+        {
+            var name = NormalizeText(item?.Ten);
+            var category = NormalizeCategory(item?.Loai);
 
+            int score = 0;
+
+            if (category.Contains("con"))
+                score += 40;
+
+            if (name.Contains("air blade"))
+                score += 35;
+
+            if (name.Contains("freego"))
+                score += 28;
+
+            if (name.Contains("impulse"))
+                score += 24;
+
+            if (name.Contains("latte"))
+                score += 14;
+
+            if (name.Contains("zip"))
+                score += 8;
+
+            if (name.Contains("vision"))
+                score += 6;
+
+            if (name.Contains("winner") ||
+                name.Contains("exciter") ||
+                name.Contains("satria") ||
+                name.Contains("raider") ||
+                name.Contains("sonic"))
+            {
+                score += 45;
+            }
+
+            return score;
+        }
         private static void EnrichSoftPreferenceIntent(string normalizedMessage, ParsedIntent intent)
         {
             var text = NormalizeText(normalizedMessage);
@@ -1276,7 +1373,11 @@ namespace Chatbot.API.Services
                 return PickReasonByName(name,
                     "là phương án mình sẽ đưa vào danh sách cân nhắc vì vẫn bám khá sát nhu cầu của bạn",
                     "phù hợp để so sánh thêm nếu bạn chưa ưng các mẫu vừa rồi");
-
+            if (signals.PreferStrongerEngine)
+                return PickReasonByName(name,
+                    "hợp hơn nếu bạn ưu tiên cảm giác máy khỏe và chạy đầm hơn",
+                    "đáng cân nhắc hơn nếu bạn muốn xe bốc và mạnh hơn nhóm vừa xem",
+                    "phù hợp hơn khi bạn muốn xe có cảm giác lái khỏe hơn");
             if (signals.WantsLargeStorage)
                 return PickReasonByName(name,
                     "hợp hơn nếu bạn cần cốp rộng và tiện mang đồ",
@@ -1385,10 +1486,13 @@ namespace Chatbot.API.Services
 
             bool hasExplicitPricePhrase = HasAnyPricePhrase(text);
             bool hasPriceIntent =
-                intent.PriceMin.HasValue ||
-                intent.PriceMax.HasValue ||
-                intent.TargetPrice.HasValue ||
-                intent.FilterType != PriceFilterType.None;
+    hasExplicitPricePhrase &&
+    (
+        intent.PriceMin.HasValue ||
+        intent.PriceMax.HasValue ||
+        intent.TargetPrice.HasValue ||
+        intent.FilterType != PriceFilterType.None
+    );
 
             bool wantsLargeStorage = intent.WantsLargeStorage || LooksLikeLargeStorageRequest(text);
             bool needsLowSeat = intent.NeedsLowSeat || intent.WantsEasyControl || LooksLikeLowSeatRequest(text);
@@ -1410,15 +1514,16 @@ namespace Chatbot.API.Services
                 string.Equals(intent.ComparisonFeature, "decide_best", StringComparison.OrdinalIgnoreCase);
 
             bool preferMoreStylish = LooksLikePrettierRequest(text);
-
+            bool preferStrongerEngine = LooksLikeStrongerEngineRequest(text);
             bool hasSoftPreferenceChange =
-                wantsLargeStorage ||
-                needsLowSeat ||
-                wantsFuelSaving ||
-                forWork ||
-                forSchool ||
-                preferMoreStylish ||
-                preferCheaper ||
+     wantsLargeStorage ||
+     needsLowSeat ||
+     wantsFuelSaving ||
+     forWork ||
+     forSchool ||
+     preferMoreStylish ||
+     preferStrongerEngine ||
+                 preferCheaper ||
                 preferMoreExpensive ||
                 preferDifferent ||
                 wantsBroader ||
@@ -1440,6 +1545,7 @@ namespace Chatbot.API.Services
             {
                 HasHardFilterChange = hasHardFilterChange,
                 HasSoftPreferenceChange = hasSoftPreferenceChange,
+                PreferStrongerEngine = preferStrongerEngine,
                 PreferCheaper = preferCheaper,
                 PreferMoreExpensive = preferMoreExpensive,
                 PreferDifferent = preferDifferent,
@@ -1660,7 +1766,14 @@ namespace Chatbot.API.Services
     text.Contains("goi y lai") ||
     text.Contains("loc lai") ||
     text.Contains("chon lai");
-
+        private static bool LooksLikeStrongerEngineRequest(string text) =>
+    text.Contains("may khoe hon") ||
+    text.Contains("khoe hon") ||
+    text.Contains("manh hon") ||
+    text.Contains("boc hon") ||
+    text.Contains("dong co khoe") ||
+    text.Contains("may manh") ||
+    text.Contains("chay boc");
         private static bool LooksLikePrettierRequest(string text) =>
             text.Contains("đẹp hơn") ||
             text.Contains("dep hon") ||
@@ -1671,11 +1784,18 @@ namespace Chatbot.API.Services
 
         private static bool LooksLikeBroaderAlternativeRequest(string text)
         {
+            text = NormalizeText(text);
+
             if (text.Contains("mau khac") ||
                 text.Contains("xe khac") ||
                 text.Contains("khac di") ||
                 text.Contains("loai khac") ||
-                text.Contains("con khac"))
+                text.Contains("con khac") ||
+                text.Contains("hang khac") ||
+                text.Contains("hang khac di") ||
+                text.Contains("doi hang") ||
+                text.Contains("doi sang hang khac") ||
+                text.Contains("khac hang"))
             {
                 return true;
             }
@@ -2708,7 +2828,9 @@ namespace Chatbot.API.Services
                 return;
 
             bool isRetry =
-                string.Equals(intent.FollowUpType, "rerank_previous_list", StringComparison.OrdinalIgnoreCase);
+    string.Equals(intent.FollowUpType, "rerank_previous_list", StringComparison.OrdinalIgnoreCase) ||
+    string.Equals(intent.ComparisonFeature, "alternative", StringComparison.OrdinalIgnoreCase) ||
+    string.Equals(intent.FollowUpType, "change_product", StringComparison.OrdinalIgnoreCase);
 
             if (!isRetry)
                 return;
@@ -2717,9 +2839,19 @@ namespace Chatbot.API.Services
             intent.ExcludePreviousProducts = true;
             intent.ComparisonFeature = "alternative";
 
-            var previousNames = profile.CurrentRecommendedProducts != null && profile.CurrentRecommendedProducts.Count > 0
-                ? profile.CurrentRecommendedProducts
-                : profile.LastRecommendedProducts ?? new List<string>();
+            var previousNames = new List<string>();
+
+            if (profile.CurrentRecommendedProducts != null && profile.CurrentRecommendedProducts.Count > 0)
+                previousNames.AddRange(profile.CurrentRecommendedProducts);
+
+            if (profile.LastRecommendedProducts != null && profile.LastRecommendedProducts.Count > 0)
+                previousNames.AddRange(profile.LastRecommendedProducts);
+
+            foreach (var productName in previousNames.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrWhiteSpace(productName))
+                    intent.ExcludedProducts.Add(productName);
+            }
 
             foreach (var productName in previousNames)
             {
@@ -2731,6 +2863,7 @@ namespace Chatbot.API.Services
         {
             public bool HasHardFilterChange { get; set; }
             public bool HasSoftPreferenceChange { get; set; }
+            public bool PreferStrongerEngine { get; set; }
             public bool PreferCheaper { get; set; }
             public bool PreferDifferent { get; set; }
             public bool PreferMoreStylish { get; set; }
@@ -2747,6 +2880,138 @@ namespace Chatbot.API.Services
             public decimal? MinPrice { get; init; }
             public decimal? MaxPrice { get; init; }
             public decimal? MedianPrice { get; init; }
+        }
+        private static bool LooksLikeOtherBrandBrowsingQuestion(string message)
+        {
+            var text = NormalizeText(message);
+
+            return text.Contains("hang khac") ||
+                   text.Contains("con hang nao") ||
+                   text.Contains("hang nao khac") ||
+                   text.Contains("thuong hieu khac") ||
+                   text.Contains("doi hang") ||
+                   text.Contains("ngoai hang nay");
+        }
+        private static void MergeRecommendationContextForRefinement(
+    string normalizedMessage,
+    ParsedIntent intent,
+    CustomerPreferenceProfile profile)
+        {
+            if (intent == null || profile == null)
+                return;
+
+            var text = NormalizeText(normalizedMessage);
+
+            bool hasActiveRecommendation =
+                profile.HasActiveRecommendationContext &&
+                (
+                    profile.CurrentRecommendedProducts?.Count > 0 ||
+                    profile.LastRecommendedProducts?.Count > 0 ||
+                    profile.BaseRecommendedProducts?.Count > 0
+                );
+
+            if (!hasActiveRecommendation)
+                return;
+
+            bool looksFreshRecommendation =
+                ContainsAny(text,
+                    "tu van xe moi",
+                    "tu van lai tu dau",
+                    "goi y lai tu dau",
+                    "bo dieu kien cu",
+                    "bo tieu chi cu",
+                    "reset");
+
+            if (looksFreshRecommendation)
+                return;
+
+            intent.KeepConstraints = true;
+
+            if (string.IsNullOrWhiteSpace(intent.Target))
+                intent.Target = profile.Target;
+
+            intent.PrefersFemaleStyle |= profile.PrefersFemaleStyle;
+            intent.PrefersMaleStyle |= profile.PrefersMaleStyle;
+
+            if (!intent.PriceMin.HasValue)
+                intent.PriceMin = profile.PriceMin;
+
+            if (!intent.PriceMax.HasValue)
+                intent.PriceMax = profile.PriceMax;
+
+            if (!intent.TargetPrice.HasValue)
+                intent.TargetPrice = profile.TargetPrice;
+
+            if (intent.FilterType == PriceFilterType.None && profile.FilterType != PriceFilterType.None)
+                intent.FilterType = profile.FilterType;
+
+            if (string.IsNullOrWhiteSpace(intent.Category))
+                intent.Category = profile.PreferredCategory;
+
+            if (string.IsNullOrWhiteSpace(intent.Brand))
+                intent.Brand = profile.PreferredBrand;
+
+            foreach (var brand in profile.ExcludedBrands)
+            {
+                if (!string.IsNullOrWhiteSpace(brand))
+                    intent.ExcludedBrands.Add(brand);
+            }
+
+            foreach (var category in profile.ExcludedCategories)
+            {
+                if (!string.IsNullOrWhiteSpace(category))
+                    intent.ExcludedCategories.Add(category);
+            }
+
+            foreach (var product in profile.ExcludedProducts)
+            {
+                if (!string.IsNullOrWhiteSpace(product))
+                    intent.ExcludedProducts.Add(product);
+            }
+
+            foreach (var style in profile.RequestedStyles)
+            {
+                if (!string.IsNullOrWhiteSpace(style))
+                    intent.RequestedStyles.Add(style);
+            }
+
+            intent.ForWork |= profile.ForWork;
+            intent.ForSchool |= profile.ForSchool;
+            intent.ForCity |= profile.ForCity;
+            intent.ForTour |= profile.ForTour;
+            intent.WantsEasyControl |= profile.WantsEasyControl;
+            intent.WantsFuelSaving |= profile.WantsFuelSaving;
+            intent.WantsLargeStorage |= profile.WantsLargeStorage;
+            intent.NeedsLowSeat |= profile.NeedsLowSeat;
+        }
+        private static bool LooksLikeRecommendationContext(CustomerPreferenceProfile profile)
+        {
+            if (profile == null)
+                return false;
+
+            bool hasRealRecommendationSignals =
+                !string.IsNullOrWhiteSpace(profile.Target) ||
+                !string.IsNullOrWhiteSpace(profile.PreferredCategory) ||
+                profile.PriceMin.HasValue ||
+                profile.PriceMax.HasValue ||
+                profile.TargetPrice.HasValue ||
+                profile.PrefersFemaleStyle ||
+                profile.PrefersMaleStyle ||
+                profile.ForWork ||
+                profile.ForSchool ||
+                profile.WantsFuelSaving ||
+                profile.WantsLargeStorage ||
+                profile.WantsEasyControl ||
+                profile.NeedsLowSeat;
+
+            return hasRealRecommendationSignals;
+        }
+        private async Task<string> RewriteIfEnabledAsync(string normalizedMessage, string draftReply)
+        {
+            if (!_recommendationOptions.EnableLlmReasons)
+                return draftReply;
+
+            return await _replyRewriteService.RewriteAsync(normalizedMessage, draftReply);
         }
     }
 }

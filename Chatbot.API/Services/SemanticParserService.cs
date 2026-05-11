@@ -36,7 +36,11 @@ namespace Chatbot.API.Services
         {
             if (string.IsNullOrWhiteSpace(rawMessage))
                 throw new ArgumentException("Message cannot be empty.", nameof(rawMessage));
-
+            var deterministic = TryParseDeterministicCompareFollowUp(rawMessage, profile);
+            if (deterministic != null)
+            {
+                return deterministic;
+            }
             try
             {
                 using var request = new HttpRequestMessage(
@@ -428,6 +432,198 @@ Output intent = "policy_info", flow_type = "unknown", brand = "Honda", normalize
 
             semantic.IsFallback = false;
             return semantic;
+        }
+        private static SemanticResult? TryParseDeterministicCompareFollowUp(
+    string rawMessage,
+    CustomerPreferenceProfile? profile)
+        {
+            var text = NormalizeText(rawMessage);
+
+            bool hasCompareKeyword =
+                ContainsAny(text, "so sanh", "so sánh", "compare");
+
+            if (!hasCompareKeyword)
+                return null;
+
+            bool hasRecommendationContext =
+                profile?.CurrentRecommendedProducts?.Count >= 2 ||
+                profile?.LastRecommendedProducts?.Count >= 2 ||
+                profile?.BaseRecommendedProducts?.Count >= 2;
+
+            bool hasCompareContext =
+                profile?.LastComparedProducts?.Count >= 2 ||
+                profile?.HasActiveCompareContext == true;
+
+            bool hasOrdinalReference =
+                LooksLikeCompareFirstTwo(text) ||
+                LooksLikeCompareSpecificOrdinals(text) ||
+                LooksLikeCompareHeadTail(text) ||
+                LooksLikeCompareAllCurrentList(text);
+
+            if (!hasOrdinalReference)
+                return null;
+
+            if (!hasRecommendationContext && !hasCompareContext)
+                return null;
+
+            var result = SemanticResult.Unknown(rawMessage);
+            result.Intent = "compare";
+            result.FlowType = ChatFlowType.Compare;
+            result.NormalizedMeaning = "muon so sanh cac xe trong danh sach hien tai";
+            result.MentionedProducts = ResolveComparedProductsFromOrdinalRequest(text, profile);
+
+            return result;
+        }
+
+        private static bool LooksLikeCompareFirstTwo(string text)
+        {
+            return ContainsAny(
+                text,
+                "so sanh 2 xe dau",
+                "so sanh hai xe dau",
+                "so sanh 2 mau dau",
+                "so sanh hai mau dau",
+                "so sanh 2 con dau",
+                "so sanh hai con dau",
+                "so sanh 2 xe tren",
+                "so sanh hai xe tren",
+                "so sanh 2 mau tren",
+                "so sanh hai mau tren",
+                "so sanh 2 xe nay",
+                "so sanh hai xe nay");
+        }
+
+        private static bool LooksLikeCompareSpecificOrdinals(string text)
+        {
+            return
+                ContainsAny(text, "xe thu", "mau thu", "con thu", "xe so", "mau so") &&
+                ContainsAny(text, " voi ", " va ", " với ", " và ", " vs ");
+        }
+
+        private static bool LooksLikeCompareHeadTail(string text)
+        {
+            return
+                ContainsAny(text, "xe dau", "mau dau", "con dau", "dau tien") &&
+                ContainsAny(text, "xe cuoi", "mau cuoi", "con cuoi", "cuoi");
+        }
+
+        private static bool LooksLikeCompareAllCurrentList(string text)
+        {
+            return ContainsAny(
+                text,
+                "so sanh tat ca",
+                "so sanh het",
+                "so sanh cac xe tren",
+                "so sanh cac mau tren",
+                "so sanh may xe tren",
+                "so sanh may mau tren",
+                "so sanh ca 3",
+                "so sanh ca 4");
+        }
+
+        private static List<string> ResolveComparedProductsFromOrdinalRequest(
+            string text,
+            CustomerPreferenceProfile? profile)
+        {
+            var source =
+                profile?.CurrentRecommendedProducts?.Count > 0 ? profile.CurrentRecommendedProducts :
+                profile?.LastRecommendedProducts?.Count > 0 ? profile.LastRecommendedProducts :
+                profile?.BaseRecommendedProducts?.Count > 0 ? profile.BaseRecommendedProducts :
+                profile?.LastComparedProducts?.Count > 0 ? profile.LastComparedProducts :
+                new List<string>();
+
+            if (source.Count == 0)
+                return new List<string>();
+
+            if (LooksLikeCompareAllCurrentList(text))
+            {
+                return source
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(5)
+                    .ToList();
+            }
+
+            if (LooksLikeCompareFirstTwo(text))
+            {
+                return source
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(2)
+                    .ToList();
+            }
+
+            if (LooksLikeCompareHeadTail(text) && source.Count >= 2)
+            {
+                return new List<string>
+        {
+            source.First(),
+            source.Last()
+        }
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            }
+
+            var indexes = ExtractOrdinalIndexes(text, source.Count);
+
+            if (indexes.Count >= 2)
+            {
+                return indexes
+                    .Select(i => source[i])
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+
+            return new List<string>();
+        }
+
+        private static List<int> ExtractOrdinalIndexes(string text, int maxCount)
+        {
+            var result = new List<int>();
+
+            void Add(int oneBased)
+            {
+                var index = oneBased - 1;
+                if (index >= 0 && index < maxCount && !result.Contains(index))
+                    result.Add(index);
+            }
+
+            foreach (var match in System.Text.RegularExpressions.Regex.Matches(
+                         text,
+                         @"\b(?:xe|mau|con)?\s*(?:thu|so)\s*(\d+)\b",
+                         System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                     .Cast<System.Text.RegularExpressions.Match>())
+            {
+                if (int.TryParse(match.Groups[1].Value, out var number))
+                    Add(number);
+            }
+
+            var wordIndexes = new Dictionary<string, int>
+            {
+                ["nhat"] = 1,
+                ["mot"] = 1,
+                ["hai"] = 2,
+                ["ba"] = 3,
+                ["bon"] = 4,
+                ["tu"] = 4,
+                ["nam"] = 5
+            };
+
+            foreach (var pair in wordIndexes)
+            {
+                if (ContainsAny(text, $"thu {pair.Key}", $"so {pair.Key}", $"xe {pair.Key}", $"mau {pair.Key}"))
+                    Add(pair.Value);
+            }
+
+            if (ContainsAny(text, "dau tien", "xe dau", "mau dau", "con dau"))
+                Add(1);
+
+            if (ContainsAny(text, "thu hai", "xe hai", "mau hai", "con hai"))
+                Add(2);
+
+            return result;
         }
 
         private static SemanticResult BuildHeuristicFallback(string rawMessage)

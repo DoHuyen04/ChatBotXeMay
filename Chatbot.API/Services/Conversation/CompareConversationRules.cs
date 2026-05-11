@@ -51,6 +51,20 @@ namespace Chatbot.API.Services.Conversation
      text.Contains("de chong chan") ||
      text.Contains("tiết kiệm xăng") ||
      text.Contains("tiet kiem xang") ||
+     text.Contains("đi làm") ||
+text.Contains("di lam") ||
+text.Contains("đi làm hằng ngày") ||
+text.Contains("di lam hang ngay") ||
+text.Contains("hợp đi làm") ||
+text.Contains("hop di lam") ||
+text.Contains("đi học") ||
+text.Contains("di hoc") ||
+text.Contains("sinh viên") ||
+text.Contains("sinh vien") ||
+text.Contains("đi phố") ||
+text.Contains("di pho") ||
+text.Contains("đô thị") ||
+text.Contains("do thi") ||
 
      text.Contains("đẹp hơn") ||
      text.Contains("dep hon") ||
@@ -93,6 +107,14 @@ namespace Chatbot.API.Services.Conversation
     text.Contains("nu tinh hon") ||
     text.Contains("tiết kiệm xăng hơn") ||
     text.Contains("tiet kiem xang hon") ||
+    text.Contains("đi làm") ||
+text.Contains("di lam") ||
+text.Contains("hợp đi làm") ||
+text.Contains("hop di lam") ||
+text.Contains("đi học") ||
+text.Contains("di hoc") ||
+text.Contains("đi phố") ||
+text.Contains("di pho") ||
     text.Contains("đẹp hơn") ||
     text.Contains("dep hon") ||
     text.Contains("thanh lịch hơn") ||
@@ -141,6 +163,20 @@ namespace Chatbot.API.Services.Conversation
      text.Contains("thanh lich hon") ||
      text.Contains("êm hơn") ||
      text.Contains("em hon") ||
+
+     text.Contains("tiết kiệm hơn") ||
+text.Contains("tiet kiem hon") ||
+text.Contains("ít hao xăng") ||
+text.Contains("it hao xang") ||
+
+text.Contains("khỏe hơn") ||
+text.Contains("khoe hon") ||
+text.Contains("mạnh hơn") ||
+text.Contains("manh hon") ||
+text.Contains("máy khỏe") ||
+text.Contains("may khoe") ||
+text.Contains("bốc hơn") ||
+text.Contains("boc hon") ||
 
      text.Contains("giá") ||
      text.Contains("gia") ||

@@ -34,14 +34,14 @@ namespace Chatbot.API.Services
             foreach (var item in products)
             {
                 var reason = SafeReason(reasonFactory, item, "mẫu này khá cân bằng trong nhóm");
+                var cleanReason = ShortenReasonPrefix(reason);
 
-                var line = Pick(
-     $"- {item.Ten} ({item.Gia:N0} VNĐ): {reason}",
-     $"- {item.Ten} ({item.Gia:N0} VNĐ) — {reason}",
-     $"- {item.Ten} ({item.Gia:N0} VNĐ) khá hợp nếu bạn ưu tiên {reason}",
-     $"- {item.Ten} ({item.Gia:N0} VNĐ) đáng xem vì {reason}",
-     $"- {item.Ten} ({item.Gia:N0} VNĐ) là phương án nên cân nhắc: {reason}"
- );
+                var line = PickByKey(
+                    item.Ten,
+                    $"- {item.Ten} ({item.Gia:N0} VNĐ): {cleanReason}.",
+                    $"- {item.Ten} ({item.Gia:N0} VNĐ): đáng xem vì {cleanReason}.",
+                    $"- {item.Ten} ({item.Gia:N0} VNĐ): {cleanReason}, khá dễ cân nhắc."
+                );
 
                 sb.AppendLine(line);
             }
@@ -172,31 +172,21 @@ namespace Chatbot.API.Services
     "mẫu này hợp nhất với tiêu chí bạn vừa nói");
 
             var topLead = isAlternative
-    ? Pick(
-        $"Nếu đổi sang hướng khác thì {top.Ten} ({top.Gia:N0} VNĐ) khá đáng xem, vì {mainReason}.",
-        $"Trong mấy phương án khác này, {top.Ten} ({top.Gia:N0} VNĐ) là mẫu mình thấy ổn nhất, vì {mainReason}.",
-        $"{top.Ten} ({top.Gia:N0} VNĐ) là lựa chọn khác khá hợp, vì {mainReason}."
-    )
-    : Pick(
-        $"Trong nhóm này, mình sẽ để {top.Ten} ({top.Gia:N0} VNĐ) lên trước - {mainReason}.",
-$"Nếu chọn nhanh, {top.Ten} ({top.Gia:N0} VNĐ) là phương án dễ chốt hơn - {mainReason}.",
-$"Mình ưu tiên {top.Ten} ({top.Gia:N0} VNĐ) trước vì {mainReason}."
-    );
-
+     ? PickByKey(
+         top.Ten,
+         $"{top.Ten} ({top.Gia:N0} VNĐ) là phương án khác đáng xem, vì {mainReason}.",
+         $"{top.Ten} ({top.Gia:N0} VNĐ) có thể hợp hơn ở hướng này, vì {mainReason}."
+     )
+     : PickByKey(
+         top.Ten,
+         $"{top.Ten} ({top.Gia:N0} VNĐ) đang là mẫu mình ưu tiên hơn, vì {mainReason}.",
+         $"Mình sẽ đặt {top.Ten} ({top.Gia:N0} VNĐ) lên trước, vì {mainReason}."
+     );
             sb.AppendLine(topLead);
             if (backups.Count > 0)
             {
                 sb.AppendLine();
-                sb.AppendLine(isAlternative
-     ? Pick(
-         "Ngoài ra, bạn có thể xem thêm các lựa chọn khác này:",
-         "Một vài phương án khác cũng đáng tham khảo là:",
-         "Bạn cũng có thể cân nhắc thêm các mẫu khác sau:")
-     : Pick(
-         "Bạn vẫn có thể cân nhắc thêm các phương án sau:",
-         "Ngoài ra bạn có thể xem thêm các mẫu này:",
-         "Nếu muốn tham khảo thêm thì còn các phương án này:")
- );
+                sb.AppendLine("Có thể xem thêm:");
 
                 foreach (var item in backups)
                 {
@@ -984,21 +974,9 @@ $"Mình ưu tiên {top.Ten} ({top.Gia:N0} VNĐ) trước vì {mainReason}."
 
                 var line = index switch
                 {
-                    0 => Pick(
-                        $"- {itemName} ({priceText}) là mẫu mình sẽ xem trước: {reasonText}.",
-                        $"- {itemName} ({priceText}) nổi bật nhất trong nhóm này vì {reasonText}.",
-                        $"- Với {itemName} ({priceText}), điểm đáng chú ý là {reasonText}."
-                    ),
-                    1 => Pick(
-    $"- {itemName} ({priceText}) cũng đáng cân nhắc vì {reasonText}.",
-    $"- Nếu muốn thêm phương án khác, {itemName} ({priceText}) khá ổn: {reasonText}.",
-    $"- {itemName} ({priceText}) là lựa chọn phụ khá hợp, nhất là vì {reasonText}."
-),
-                    _ => Pick(
-                        $"- {itemName} ({priceText}) phù hợp nếu bạn muốn thêm một lựa chọn {reasonText}.",
-                        $"- Còn {itemName} ({priceText}) thì hợp để tham khảo thêm vì {reasonText}.",
-                        $"- {itemName} ({priceText}) cũng có thể xem qua, đặc biệt nếu bạn ưu tiên {reasonText}."
-                    )
+                    0 => $"- {itemName} ({priceText}): {reasonText}.",
+                    1 => $"- {itemName} ({priceText}): {reasonText}.",
+                    _ => $"- {itemName} ({priceText}): {reasonText}."
                 };
 
                 sb.AppendLine(line);
@@ -1024,7 +1002,7 @@ $"Mình ưu tiên {top.Ten} ({top.Gia:N0} VNĐ) trước vì {mainReason}."
     "mức giá dễ tiếp cận, phù hợp để dùng hằng ngày"
 };
 
-                return fallbacks[new Random().Next(fallbacks.Length)];
+                return PickByKey(string.Join("|", reasons ?? new List<string>()), fallbacks.ToArray());
             }
 
             var cleaned = reasons
@@ -1071,7 +1049,7 @@ $"Mình ưu tiên {top.Ten} ({top.Gia:N0} VNĐ) trước vì {mainReason}."
     "dễ kiểm soát, hợp với nhu cầu di chuyển thường xuyên"
 };
 
-                return fallbacks[new Random().Next(fallbacks.Length)];
+                return PickByKey(string.Join("|", reasons ?? new List<string>()), fallbacks.ToArray());
             }
 
             if (cleaned.Count == 1)
@@ -1314,7 +1292,12 @@ $"Mình ưu tiên {top.Ten} ({top.Gia:N0} VNĐ) trước vì {mainReason}."
 
             if (hasPriceAnchor && hasGenderContext)
             {
-                return $"Nếu chọn nhanh trong tầm này, mình nghiêng về {anchorName} trước - vì mẫu này vừa sát ngân sách, vừa hợp với nhu cầu bạn đang nói.";
+                return PickByKey(
+    anchorName,
+    $"Trong tầm này, mình sẽ xem {anchorName} trước vì khá sát nhu cầu.",
+    $"Mình nghiêng về {anchorName} trước vì giá và nhu cầu đều khá khớp.",
+    $"{anchorName} là mẫu đáng xem trước trong nhóm này."
+);
             }
             if (hasPriceAnchor)
             {
@@ -1501,16 +1484,49 @@ $"Mình ưu tiên {top.Ten} ({top.Gia:N0} VNĐ) trước vì {mainReason}."
 
             if (parts.Count == 0)
                 return string.Empty;
-
-            return Pick(
-    $"Mình sẽ bám theo hướng {string.Join(", ", parts)} để chọn các mẫu sát nhu cầu hơn.",
-    $"Mình sẽ dựa trên các tiêu chí {string.Join(", ", parts)} để gợi ý cho hợp hơn.",
-    $"Mình vẫn giữ các tiêu chí chính: {string.Join(", ", parts)} để lọc danh sách cho gọn."
-);
+            var summary = string.Join(", ", parts);
+            return PickByKey(
+     normalizedMessage,
+     $"Mình lọc theo {summary} để chọn các mẫu sát hơn.",
+     $"Các gợi ý dưới đây đang bám theo {summary}.",
+     $"Mình ưu tiên các mẫu phù hợp với {summary}."
+ );
         }
         private static string Normalize(string? input)
         {
             return (input ?? string.Empty).Trim().ToLowerInvariant();
+        }
+        private static string PickByKey(string? key, params string[] options)
+        {
+            if (options == null || options.Length == 0)
+                return string.Empty;
+
+            var normalizedKey = string.IsNullOrWhiteSpace(key) ? "default" : key.Trim();
+
+            unchecked
+            {
+                int hash = 23;
+                foreach (var c in normalizedKey)
+                    hash = hash * 31 + char.ToLowerInvariant(c);
+
+                var index = Math.Abs(hash) % options.Length;
+                return options[index];
+            }
+
+        }
+        private static string ShortenReasonPrefix(string reason)
+        {
+            if (string.IsNullOrWhiteSpace(reason))
+                return "khá cân bằng trong nhóm";
+
+            var text = reason.Trim();
+
+            text = text.Replace("phù hợp nếu bạn ưu tiên ", "", StringComparison.OrdinalIgnoreCase);
+            text = text.Replace("phù hợp nếu bạn muốn ", "", StringComparison.OrdinalIgnoreCase);
+            text = text.Replace("phù hợp với nhu cầu ", "hợp ", StringComparison.OrdinalIgnoreCase);
+            text = text.Replace("là mẫu ", "", StringComparison.OrdinalIgnoreCase);
+
+            return text.Trim().TrimEnd('.');
         }
     }
 }

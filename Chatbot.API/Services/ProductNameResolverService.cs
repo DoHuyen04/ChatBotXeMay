@@ -26,6 +26,7 @@ namespace Chatbot.API.Services
         public async Task<List<string>> ResolveMentionedProductNamesAsync(string text, int take = 5)
         {
             var normalizedText = Normalize(text);
+            var lookupCoreText = StripLookupFunctionWords(normalizedText);
             if (string.IsNullOrWhiteSpace(normalizedText))
                 return new List<string>();
 
@@ -37,15 +38,23 @@ namespace Chatbot.API.Services
                 return new List<string>();
 
             var scored = products
-                .Select(p => new
-                {
-                    Product = p,
-                    Score = ScoreProduct(normalizedText, p)
-                })
-                .Where(x => x.Score >= 80)
-                .OrderByDescending(x => x.Score)
-                .ThenBy(x => x.Product.Gia)
-                .ToList();
+      .Select(p =>
+      {
+          var score1 = ScoreProduct(normalizedText, p);
+          var score2 = string.IsNullOrWhiteSpace(lookupCoreText)
+              ? 0
+              : ScoreProduct(lookupCoreText, p);
+
+          return new
+          {
+              Product = p,
+              Score = Math.Max(score1, score2)
+          };
+      })
+      .Where(x => x.Score >= 80)
+      .OrderByDescending(x => x.Score)
+      .ThenBy(x => x.Product.Gia)
+      .ToList();
 
             if (scored.Count == 0)
                 return new List<string>();
@@ -116,12 +125,26 @@ namespace Chatbot.API.Services
                 ContainsWholePhrase(text, nameWithoutBrand))
                 return 90;
             var compactText = Compact(text);
+            var compactProductName = Compact(name);
             var compactNameWithoutBrand = Compact(nameWithoutBrand);
+
+            if (!string.IsNullOrWhiteSpace(compactProductName) &&
+                compactText.Contains(compactProductName))
+            {
+                return 96;
+            }
 
             if (!string.IsNullOrWhiteSpace(compactNameWithoutBrand) &&
                 compactText.Contains(compactNameWithoutBrand))
             {
-                return 88;
+                return 92;
+            }
+
+            if (!string.IsNullOrWhiteSpace(compactNameWithoutBrand) &&
+                compactNameWithoutBrand.Contains(compactText) &&
+                compactText.Length >= 6)
+            {
+                return 86;
             }
             var nameTokens = name
      .Split(' ', StringSplitOptions.RemoveEmptyEntries)
@@ -331,6 +354,21 @@ namespace Chatbot.API.Services
                 return similarity >= 0.76;
 
             return similarity >= 0.84;
+        }
+        private static string StripLookupFunctionWords(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return string.Empty;
+
+            var cleaned = Regex.Replace(
+                text,
+                @"\b(cho xem|xem xe|xem|xem thu|xem giup|mo ta xe|mo ta|thong tin xe|thong tin|chi tiet xe|chi tiet|review xe|review|gioi thieu xe|gioi thieu|co gi noi bat|noi bat|gia bao nhieu|bao nhieu tien|con hang khong|co con hang khong|con khong|co khong|mau gi|mau nao|co mau gi|co mau nao)\b",
+                " ",
+                RegexOptions.IgnoreCase);
+
+            cleaned = Regex.Replace(cleaned, @"\b(xe|mau|con)\b", " ", RegexOptions.IgnoreCase);
+
+            return Regex.Replace(cleaned, @"\s+", " ").Trim();
         }
     }
 }

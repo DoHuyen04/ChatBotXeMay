@@ -106,7 +106,8 @@ text.Contains("con mau do") ||
                 return false;
 
             var text = normalizedMessage.Trim().ToLowerInvariant();
-
+            if (LooksLikeStandaloneCatalogQuestion(text))
+                return false;
             if (effectiveIntent.IsOutOfScope ||
                 effectiveIntent.IsNoise ||
                 effectiveIntent.IsAck ||
@@ -127,9 +128,14 @@ text.Contains("con mau do") ||
                 return false;
 
             bool hasReferenceSignal = HasReferenceSignal(text);
+            bool hasLookupAttributeQuestion =
+    LooksLikeLookupAttributeQuestion(text);
             bool hasConstraintSignal = HasFollowUpDomainConstraint(text);
 
-            return hasReferenceSignal || hasConstraintSignal || effectiveIntent.IsFollowUp;
+            return hasReferenceSignal
+    || hasConstraintSignal
+    || hasLookupAttributeQuestion
+    || effectiveIntent.IsFollowUp;
         }
         private static bool LooksLikeAckOnly(string text)
         {
@@ -476,10 +482,12 @@ text.Contains("con mau do") ||
             }
 
             // 3. Chỉ dùng reference cũ cho câu thật sự nói lửng kiểu "xe đó", "con kia"
-            if (IsVeryShortReferenceLikeMessage(normalizedMessage) &&
-                !string.IsNullOrWhiteSpace(resolvedReference) &&
-                !adjusted.IsDirectCompare &&
-                !adjusted.IsOrderLookup)
+            if ((IsVeryShortReferenceLikeMessage(normalizedMessage)
+      || LooksLikeLookupAttributeQuestion(normalizedMessage))
+     &&
+     !string.IsNullOrWhiteSpace(resolvedReference) &&
+     !adjusted.IsDirectCompare &&
+     !adjusted.IsOrderLookup)
             {
                 adjusted.MentionedProducts ??= new List<string>();
 
@@ -715,6 +723,32 @@ text.Contains("con mau do") ||
            text.Contains("tam ") ||
            text.Contains("khoang ");
 }
+        private static bool LooksLikeLookupAttributeQuestion(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            text = NormalizeText(text);
+
+            return
+                text.Contains("gia bao nhieu") ||
+                text.Contains("bao nhieu tien") ||
+                text.Contains("con hang khong") ||
+                text.Contains("het hang chua") ||
+                text.Contains("may gi") ||
+                text.Contains("hang gi") ||
+                text.Contains("mau gi") ||
+                text.Contains("co mau nao") ||
+                text.Contains("co nhung mau nao") ||
+                text.Contains("bao hanh") ||
+                text.Contains("co san khong") ||
+                text.Contains("thong so") ||
+                text.Contains("kich thuoc") ||
+                text.Contains("dong co") ||
+                text.Contains("xe nay") ||
+                text.Contains("mau nay") ||
+                text.Contains("con nay");
+        }
         private static bool IsVeryShortReferenceLikeMessage(string text)
         {
             if (string.IsNullOrWhiteSpace(text))
@@ -758,7 +792,53 @@ text.Contains("con mau do") ||
                        text.Contains("thu nhat")
                    );
         }
-   
+        private static bool LooksLikeStandaloneCatalogQuestion(string text)
+        {
+            text = NormalizeText(text);
+
+            return text.Contains("shop co nhung xe gi") ||
+                   text.Contains("shop co nhung xe nao") ||
+                   text.Contains("ben minh ban nhung xe gi") ||
+                   text.Contains("ben minh ban nhung xe nao") ||
+                   text.Contains("co cac hang nao") ||
+                   text.Contains("co nhung hang nao") ||
+                   text.Contains("cac hang nao") ||
+                   text.Contains("nhung hang nao") ||
+                   text.Contains("xe con tay co khong") ||
+                   text.Contains("co xe con tay khong") ||
+                   text.Contains("xe tay ga co khong") ||
+                   text.Contains("co xe tay ga khong") ||
+                   text.Contains("xe so co khong") ||
+                   text.Contains("co xe so khong") ||
+                   text.Contains("xe so cua shop") ||
+                   text.Contains("xe ga cua shop") ||
+                   text.Contains("xe tay ga cua shop") ||
+                   text.Contains("xe con tay cua shop");
+        }
+        private static string NormalizeText(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return string.Empty;
+
+            text = text.Trim().ToLowerInvariant();
+
+            text = text
+                .Replace('à', 'a').Replace('á', 'a').Replace('ạ', 'a').Replace('ả', 'a').Replace('ã', 'a')
+                .Replace('â', 'a').Replace('ầ', 'a').Replace('ấ', 'a').Replace('ậ', 'a').Replace('ẩ', 'a').Replace('ẫ', 'a')
+                .Replace('ă', 'a').Replace('ằ', 'a').Replace('ắ', 'a').Replace('ặ', 'a').Replace('ẳ', 'a').Replace('ẵ', 'a')
+                .Replace('è', 'e').Replace('é', 'e').Replace('ẹ', 'e').Replace('ẻ', 'e').Replace('ẽ', 'e')
+                .Replace('ê', 'e').Replace('ề', 'e').Replace('ế', 'e').Replace('ệ', 'e').Replace('ể', 'e').Replace('ễ', 'e')
+                .Replace('ì', 'i').Replace('í', 'i').Replace('ị', 'i').Replace('ỉ', 'i').Replace('ĩ', 'i')
+                .Replace('ò', 'o').Replace('ó', 'o').Replace('ọ', 'o').Replace('ỏ', 'o').Replace('õ', 'o')
+                .Replace('ô', 'o').Replace('ồ', 'o').Replace('ố', 'o').Replace('ộ', 'o').Replace('ổ', 'o').Replace('ỗ', 'o')
+                .Replace('ơ', 'o').Replace('ờ', 'o').Replace('ớ', 'o').Replace('ợ', 'o').Replace('ở', 'o').Replace('ỡ', 'o')
+                .Replace('ù', 'u').Replace('ú', 'u').Replace('ụ', 'u').Replace('ủ', 'u').Replace('ũ', 'u')
+                .Replace('ư', 'u').Replace('ừ', 'u').Replace('ứ', 'u').Replace('ự', 'u').Replace('ử', 'u').Replace('ữ', 'u')
+                .Replace('ỳ', 'y').Replace('ý', 'y').Replace('ỵ', 'y').Replace('ỷ', 'y').Replace('ỹ', 'y')
+                .Replace('đ', 'd');
+
+            return text;
+        }
     }
 
 

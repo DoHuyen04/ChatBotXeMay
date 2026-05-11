@@ -75,7 +75,9 @@ namespace Chatbot.API.Data
             modelBuilder.Entity<ConversationStateEntity>()
                 .Property(x => x.LastResolvedReference)
                 .HasMaxLength(500);
-
+            modelBuilder.Entity<ConversationStateEntity>()
+    .Property(x => x.CarryForwardConfidence)
+    .HasPrecision(5, 2);
             modelBuilder.Entity<ConversationMessageEntity>()
                 .HasIndex(x => new { x.ConversationSessionId, x.CreatedAtUtc });
         }

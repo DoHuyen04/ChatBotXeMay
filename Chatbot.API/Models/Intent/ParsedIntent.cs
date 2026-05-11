@@ -55,6 +55,8 @@
         public bool IsDirectProductLookup { get; set; }
         public bool IsProductSearch { get; set; }
         public bool IsProductCountQuery { get; set; }
+        public bool IsProductRankingQuery { get; set; }
+        public string? ProductRankingType { get; set; }
         public bool IsOpenRecommendation { get; set; }
         public bool IsDirectCompare { get; set; }
         public bool IsBrandSwitch { get; set; }

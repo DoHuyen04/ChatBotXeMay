@@ -31,11 +31,26 @@ namespace Chatbot.API.Services
             _logger = logger;
         }
         public async Task<ChatResponse?> HandleAsync(
-            string conversationId,
-            string normalizedMessage,
-            ParsedIntent intent,
-            CustomerPreferenceProfile profile)
+     string conversationId,
+     string normalizedMessage,
+     ParsedIntent intent,
+     CustomerPreferenceProfile profile)
         {
+            ApplyRankingSignalFromText(normalizedMessage, intent);
+            if (LooksLikeHighStockQuestion(normalizedMessage))
+            {
+                return await HandleHighStockQuestionAsync(
+                    conversationId,
+                    intent);
+            }
+            if (intent.IsProductRankingQuery)
+            {
+                return await HandleProductRankingQueryAsync(
+                    conversationId,
+                    normalizedMessage,
+                    intent);
+            }
+
             static HashSet<string> BuildExcludedBrands(ParsedIntent currentIntent, CustomerPreferenceProfile currentProfile)
             {
                 var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -95,10 +110,17 @@ namespace Chatbot.API.Services
             bool explicitListSearch =
     intent.IsProductSearch ||
     string.Equals(intent.IntentType, "product_search", StringComparison.OrdinalIgnoreCase);
+            var currentText = NormalizeText(normalizedMessage);
 
-            var excludedBrands = explicitListSearch && !MessageHasExplicitNegativeBrand(normalizedMessage)
-                ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                : BuildExcludedBrands(intent, profile);
+            if (AsksBrandInventory(currentText) && string.IsNullOrWhiteSpace(intent.Brand))
+            {
+                return await BuildBrandInventoryReplyAsync(conversationId);
+            }
+            var excludedBrands = explicitListSearch &&
+                     !MessageHasExplicitNegativeBrand(normalizedMessage) &&
+                     !intent.ExcludedBrands.Any()
+    ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    : BuildExcludedBrands(intent, profile);
 
             var excludedCategories = explicitListSearch && !MessageHasExplicitNegativeCategory(normalizedMessage)
                 ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -187,17 +209,18 @@ namespace Chatbot.API.Services
             if (isGeneralListRequest)
             {
                 var generalResult = await _toolClient.GetProductsByFiltersAsync(
-                    brand: null,
-                    minPrice: null,
-                    maxPrice: null,
-                    category: null,
-                    take: 10);
-
+     brand: null,
+     minPrice: null,
+     maxPrice: null,
+     category: null,
+     take: 200);
                 var generalItems = generalResult?.Items?
                     .Where(x => x != null)
                     .ToList() ?? new List<ProductSummaryDto>();
+                var visibleItems = PickCatalogHighlights(generalItems, take: 5);
+                var totalCount = ResolveCount(generalResult);
 
-                await SaveSearchContextAsync(conversationId, generalItems, intent);
+                await SaveSearchContextAsync(conversationId, visibleItems, intent);
 
                 return new ChatResponse
                 {
@@ -205,9 +228,12 @@ namespace Chatbot.API.Services
                     ConversationId = conversationId,
                     UsedAI = false,
                     UsedTool = ToolNames.GetProductsByFilters,
-                    Reply = "Mình tìm thấy một số mẫu xe hiện có trong cửa hàng:",
-                    Products = generalItems.Take(5).Select(MapToCard).ToList()
+                    Reply =
+                        $"Hiện shop có khoảng {totalCount} mẫu xe trong hệ thống, gồm nhiều nhóm như xe ga, xe số và côn tay. " +
+                        "Mình lấy trước vài mẫu dễ tham khảo, cân bằng giữa phổ biến, dễ đi và nhiều tầm giá:",
+                    Products = visibleItems.Select(MapToCard).ToList()
                 };
+               
             }
             ProductSearchResponseDto? result;
 
@@ -242,6 +268,60 @@ namespace Chatbot.API.Services
             var items = result?.Items?
                 .Where(x => x != null)
                 .ToList() ?? new List<ProductSummaryDto>();
+            bool isCategoryCatalogRequest =
+    explicitListSearch &&
+    !string.IsNullOrWhiteSpace(effectiveCategory) &&
+    string.IsNullOrWhiteSpace(effectiveBrand) &&
+    !effectiveMinPrice.HasValue &&
+    !effectiveMaxPrice.HasValue &&
+    !intent.TargetPrice.HasValue;
+
+            if (isCategoryCatalogRequest)
+            {
+                var categoryTotalCount = items.Count;
+                var visibleItems = PickCategoryHighlights(items, effectiveCategory, take: 5);
+
+                await SaveSearchContextAsync(conversationId, visibleItems, intent);
+
+                return new ChatResponse
+                {
+                    Success = true,
+                    ConversationId = conversationId,
+                    UsedAI = false,
+                    UsedTool = ToolNames.GetProductsByFilters,
+                    Reply =
+                       $"Hiện shop có khoảng {categoryTotalCount} mẫu thuộc nhóm {DisplayCategory(effectiveCategory)}. " +
+                        "Mình lấy trước vài mẫu nổi bật, dễ tham khảo ở nhiều tầm giá:",
+                    Products = visibleItems.Select(MapToCard).ToList()
+                };
+            }
+            bool isBrandCatalogRequest =
+    explicitListSearch &&
+    !string.IsNullOrWhiteSpace(effectiveBrand) &&
+    !effectiveMinPrice.HasValue &&
+    !effectiveMaxPrice.HasValue &&
+    !intent.TargetPrice.HasValue;
+
+            var brandTotalCount = items.Count;
+
+            if (isBrandCatalogRequest)
+            {
+                var visibleItems = PickBrandHighlights(items, effectiveBrand, take: 5);
+
+                await SaveSearchContextAsync(conversationId, visibleItems, intent);
+
+                return new ChatResponse
+                {
+                    Success = true,
+                    ConversationId = conversationId,
+                    UsedAI = false,
+                    UsedTool = ToolNames.GetProductsByFilters,
+                    Reply =
+                      $"Hiện shop có khoảng {brandTotalCount} mẫu xe thuộc hãng  {effectiveBrand}. " +
+                        "Mình lấy trước vài mẫu nổi bật, dễ tham khảo ở nhiều tầm giá:",
+                    Products = visibleItems.Select(MapToCard).ToList()
+                };
+            }
             items = explicitListSearch
      ? ApplyExplicitSearchExclusions(items, excludedBrands, excludedCategories)
      : ProductExclusionHelper.ApplyExclusions(items, intent, profile);
@@ -305,7 +385,101 @@ namespace Chatbot.API.Services
                 Products = items.Take(5).Select(MapToCard).ToList()
             };
         }
+        private static void ApplyRankingSignalFromText(string message, ParsedIntent intent)
+        {
+            if (intent == null || string.IsNullOrWhiteSpace(message))
+                return;
 
+            var text = NormalizeText(message);
+
+            bool asksCheapest =
+                text.Contains("xe re nhat") ||
+                text.Contains("mau re nhat") ||
+                text.Contains("re nhat") ||
+                text.Contains("gia re nhat") ||
+                text.Contains("gia thap nhat") ||
+                text.Contains("thap nhat");
+
+            bool asksMostExpensive =
+                text.Contains("xe dat nhat") ||
+                text.Contains("mau dat nhat") ||
+                text.Contains("dat nhat") ||
+                text.Contains("gia cao nhat") ||
+                text.Contains("cao nhat") ||
+                text.Contains("mac nhat");
+
+            if (!asksCheapest && !asksMostExpensive)
+                return;
+
+            intent.IsProductRankingQuery = true;
+            intent.ProductRankingType = asksCheapest ? "min_price" : "max_price";
+
+            intent.IntentType = "product_search";
+            intent.RouteFlow = ChatFlowType.ProductSearch;
+            intent.IsProductSearch = true;
+
+            intent.IsDirectProductLookup = false;
+            intent.IsOpenRecommendation = false;
+            intent.IsFollowUp = false;
+            intent.FollowUpType = null;
+            intent.LookupField = null;
+            intent.LookupTargetType = "catalog_ranking";
+        }
+
+        private async Task<ChatResponse> HandleProductRankingQueryAsync(
+            string conversationId,
+            string normalizedMessage,
+            ParsedIntent intent)
+        {
+            var result = await _toolClient.GetProductsByFiltersAsync(
+                brand: null,
+                minPrice: null,
+                maxPrice: null,
+                category: null,
+                take: 200);
+
+            var items = result?.Items?
+                .Where(x => x != null && x.Gia > 0)
+                .ToList() ?? new List<ProductSummaryDto>();
+
+            if (items.Count == 0)
+            {
+                return new ChatResponse
+                {
+                    Success = true,
+                    ConversationId = conversationId,
+                    UsedAI = false,
+                    UsedTool = ToolNames.GetProductsByFilters,
+                    Reply = "Hiện mình chưa lấy được dữ liệu giá xe trong hệ thống.",
+                    Products = new List<ChatProductCard>()
+                };
+            }
+
+            bool asksCheapest = string.Equals(
+                intent.ProductRankingType,
+                "min_price",
+                StringComparison.OrdinalIgnoreCase);
+
+            var selected = asksCheapest
+                ? items.OrderBy(x => x.Gia).Take(5).ToList()
+                : items.OrderByDescending(x => x.Gia).Take(5).ToList();
+
+            await SaveSearchContextAsync(conversationId, selected, intent);
+
+            var reply = asksCheapest
+                ? "Đây là một số mẫu xe rẻ nhất hiện có trong shop:"
+                : "Đây là một số mẫu xe đắt nhất hiện có trong shop:";
+
+            return new ChatResponse
+            {
+                Success = true,
+                ConversationId = conversationId,
+                UsedAI = false,
+                UsedTool = ToolNames.GetProductsByFilters,
+                Reply = reply,
+                Products = selected.Select(MapToCard).ToList()
+            };
+        }
         private async Task SaveSearchContextAsync(
             string conversationId,
             List<ProductSummaryDto> items,
@@ -427,6 +601,58 @@ namespace Chatbot.API.Services
                 .Where(x => x != null)
                 .Take(5)
                 .ToList() ?? new List<ProductSummaryDto>();
+        }
+        private static List<ProductSummaryDto> PickCatalogHighlights(
+    IEnumerable<ProductSummaryDto> products,
+    int take)
+        {
+            var items = products
+                .Where(x => x != null)
+                .Where(x => !string.IsNullOrWhiteSpace(x.Ten))
+                .ToList();
+            var preferredNames = new[]
+ {
+    "Honda Vision",
+    "Yamaha Grande",
+    "Honda Air Blade",
+    "Honda Future",
+    "Suzuki Address 110",
+    "Piaggio Liberty 125",
+    "Yamaha Janus",
+    "Yamaha Latte",
+    "Honda Winner X",
+    "Yamaha Exciter"
+};
+
+            var selected = new List<ProductSummaryDto>();
+
+            foreach (var name in preferredNames)
+            {
+                var match = items.FirstOrDefault(x =>
+                    string.Equals(x.Ten, name, StringComparison.OrdinalIgnoreCase));
+
+                if (match != null && selected.All(x => x.Id != match.Id))
+                    selected.Add(match);
+
+                if (selected.Count >= take)
+                    return selected;
+            }
+
+            var fallback = items
+                .OrderByDescending(x => x.SoLuong)
+                .ThenByDescending(x => x.Gia)
+                .ToList();
+
+            foreach (var item in fallback)
+            {
+                if (selected.All(x => x.Id != item.Id))
+                    selected.Add(item);
+
+                if (selected.Count >= take)
+                    break;
+            }
+
+            return selected;
         }
         private static string ResolveToolName(
             string? brand,
@@ -568,17 +794,36 @@ namespace Chatbot.API.Services
             text = NormalizeText(text);
 
             return ContainsAny(text,
+                "shop co nhung xe gi",
                 "shop co nhung xe nao",
+                "shop co xe gi",
                 "shop co xe nao",
+                "shop ban xe gi",
+                "shop ban nhung xe gi",
+
+                "cua hang co nhung xe gi",
                 "cua hang co nhung xe nao",
+                "cua hang co xe gi",
                 "cua hang co xe nao",
+                "cua hang ban xe gi",
+
+                "ben minh co nhung xe gi",
+                "ben minh co nhung xe nao",
+                "ben minh co xe gi",
+                "ben minh co xe nao",
+                "ben minh ban xe gi",
+                "ben minh ban nhung xe gi",
+
+                "co nhung xe gi",
                 "co nhung xe nao",
-                "co xe nao",
                 "co xe gi",
+                "co xe nao",
+
                 "liet ke xe",
                 "danh sach xe",
                 "tat ca xe",
                 "toan bo xe",
+                "cho xem xe",
                 "xem cac xe",
                 "xem danh sach xe");
         }
@@ -755,7 +1000,7 @@ namespace Chatbot.API.Services
                         null,
                         null,
                         null,
-                        take: 1);
+                        take: 200);
 
                     return new
                     {
@@ -793,16 +1038,16 @@ namespace Chatbot.API.Services
         private static bool AsksBrandInventory(string normalizedText)
         {
             return ContainsAny(normalizedText,
-                "bao nhieu hang",
-                "may hang",
-                "nhung hang",
-                "hang gi",
-                "hang nao",
-                "co hang nao",
-                "co nhung hang nao",
-                "co nhung hang gi",
-                "cac hang",
-                "danh sach hang");
+    "bao nhieu hang",
+    "may hang",
+    "co cac hang nao",
+    "co nhung hang nao",
+    "cac hang xe",
+    "nhung hang xe",
+    "shop ban hang nao",
+    "ben minh ban hang nao",
+    "cua hang co hang nao",
+    "danh sach hang");
         }
 
         private static bool LooksLikeWholeShopCount(string normalizedText)
@@ -831,12 +1076,11 @@ namespace Chatbot.API.Services
             if (result == null)
                 return 0;
 
-            if (result.Count > 0)
-                return result.Count;
+            if (result.Items != null && result.Items.Count > 0)
+                return result.Items.Count;
 
-            return result.Items?.Count ?? 0;
+            return result.Count;
         }
-
         private static string BuildCountFilterText(string? brand, string? category)
         {
             var parts = new List<string>();
@@ -863,6 +1107,223 @@ namespace Chatbot.API.Services
                 "con tay" => "côn tay",
                 _ => category.Trim()
             };
+        }
+        private static List<ProductSummaryDto> PickBrandHighlights(
+    IEnumerable<ProductSummaryDto> products,
+    string brand,
+    int take)
+        {
+            var items = products
+                .Where(x => x != null)
+                .Where(x => !string.IsNullOrWhiteSpace(x.Ten))
+                .ToList();
+
+            string[] preferredNames = NormalizeText(brand) switch
+            {
+                "honda" => new[]
+                {
+            "Honda Vision",
+            "Honda Air Blade",
+            "Honda Future",
+            "Honda Winner X",
+            "Honda PCX",
+            "Honda SH 150i",
+            "Honda Wave"
+        },
+                "yamaha" => new[]
+                {
+            "Yamaha Janus",
+            "Yamaha Latte",
+            "Yamaha Grande",
+            "Yamaha Freego",
+            "Yamaha Sirius",
+            "Yamaha Jupiter",
+            "Yamaha Exciter"
+        },
+                "suzuki" => new[]
+                {
+            "Suzuki Address 110",
+            "Suzuki Impulse 125",
+            "Suzuki Burgman 125",
+            "Suzuki GD110",
+            "Suzuki Raider R150",
+            "Suzuki Smash 110"
+        },
+                "sym" => new[]
+                {
+            "SYM Attila Venus",
+            "SYM Shark Mini",
+            "SYM Galaxy Sport",
+            "SYM Elegant 110",
+            "SYM Passing 50",
+            "SYM Angela 50"
+        },
+                "piaggio" => new[]
+                {
+            "Piaggio Liberty 125",
+            "Piaggio Medley",
+            "Piaggio Vespa LX",
+            "Piaggio Zip 100",
+            "Piaggio Vespa Primavera"
+        },
+                _ => Array.Empty<string>()
+            };
+
+            var selected = new List<ProductSummaryDto>();
+
+            foreach (var name in preferredNames)
+            {
+                var match = items.FirstOrDefault(x =>
+                    string.Equals(x.Ten, name, StringComparison.OrdinalIgnoreCase));
+
+                if (match != null && selected.All(x => x.Id != match.Id))
+                    selected.Add(match);
+
+                if (selected.Count >= take)
+                    return selected;
+            }
+
+            foreach (var item in items.OrderByDescending(x => x.SoLuong).ThenByDescending(x => x.Gia))
+            {
+                if (selected.All(x => x.Id != item.Id))
+                    selected.Add(item);
+
+                if (selected.Count >= take)
+                    break;
+            }
+
+            return selected;
+        }
+        private static List<ProductSummaryDto> PickCategoryHighlights(
+       IEnumerable<ProductSummaryDto> products,
+       string category,
+       int take)
+        {
+            var normalizedCategory = NormalizeCategory(category);
+
+            var items = products
+                .Where(x => x != null)
+                .Where(x => !string.IsNullOrWhiteSpace(x.Ten))
+                .Where(x => NormalizeCategory(x.Loai) == normalizedCategory)
+                .ToList();
+
+            var selected = PickDiversePriceRange(items, take);
+
+            if (selected.Count > 0)
+                return selected;
+
+            return items
+                .OrderByDescending(x => x.SoLuong)
+                .ThenByDescending(x => x.Gia)
+                .Take(take)
+                .ToList();
+        }
+        private static List<ProductSummaryDto> PickDiversePriceRange(
+    List<ProductSummaryDto> items,
+    int take)
+        {
+            var validItems = items
+                .Where(x => x.Gia > 0)
+                .OrderBy(x => x.Gia)
+                .ToList();
+
+            if (validItems.Count <= take)
+                return validItems;
+
+            var selected = new List<ProductSummaryDto>();
+
+            int[] indexes =
+            {
+        0,
+        validItems.Count / 4,
+        validItems.Count / 2,
+        validItems.Count * 3 / 4,
+        validItems.Count - 1
+    };
+
+            foreach (var index in indexes)
+            {
+                var item = validItems[index];
+
+                if (selected.All(x => x.Id != item.Id))
+                    selected.Add(item);
+
+                if (selected.Count >= take)
+                    break;
+            }
+
+            foreach (var item in validItems.OrderByDescending(x => x.SoLuong))
+            {
+                if (selected.All(x => x.Id != item.Id))
+                    selected.Add(item);
+
+                if (selected.Count >= take)
+                    break;
+            }
+
+            return selected.Take(take).ToList();
+        }
+        private async Task<ChatResponse> HandleHighStockQuestionAsync(
+    string conversationId,
+    ParsedIntent intent)
+        {
+            var result = await _toolClient.GetProductsByFiltersAsync(
+                brand: null,
+                minPrice: null,
+                maxPrice: null,
+                category: null,
+                take: 200);
+
+            var items = result?.Items?
+                .Where(x => x != null && x.SoLuong > 0)
+                .OrderByDescending(x => x.SoLuong)
+                .ThenBy(x => x.Gia)
+                .Take(5)
+                .ToList() ?? new List<ProductSummaryDto>();
+
+            if (items.Count == 0)
+            {
+                return new ChatResponse
+                {
+                    Success = true,
+                    ConversationId = conversationId,
+                    UsedAI = false,
+                    UsedTool = ToolNames.GetProductsByFilters,
+                    Reply = "Hiện mình chưa lấy được dữ liệu tồn kho trong hệ thống.",
+                    Products = new List<ChatProductCard>()
+                };
+            }
+
+            await SaveSearchContextAsync(conversationId, items, intent);
+
+            return new ChatResponse
+            {
+                Success = true,
+                ConversationId = conversationId,
+                UsedAI = false,
+                UsedTool = ToolNames.GetProductsByFilters,
+                Reply = "Các mẫu hiện còn nhiều hàng nhất trong shop là:",
+                Products = items.Select(MapToCard).ToList()
+            };
+        }
+
+        private static bool LooksLikeHighStockQuestion(string message)
+        {
+            var text = NormalizeText(message);
+
+            return ContainsAny(text,
+                "xe nao con nhieu hang",
+                "mau nao con nhieu hang",
+                "con nao con nhieu hang",
+                "xe con nhieu hang",
+                "mau con nhieu hang",
+                "con nhieu hang",
+                "nhieu hang",
+                "ton kho nhieu",
+                "hang nhieu",
+                "so luong nhieu",
+                "xe nao con nhieu",
+                "mau nao con nhieu");
         }
     }
 }

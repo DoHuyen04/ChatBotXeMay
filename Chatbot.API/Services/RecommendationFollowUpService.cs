@@ -43,16 +43,7 @@ namespace Chatbot.API.Services
                 return null;
             }
 
-            var sourceNames =
-     profile.CurrentRecommendedProducts != null && profile.CurrentRecommendedProducts.Count > 0
-         ? profile.CurrentRecommendedProducts
-         : profile.BaseRecommendedProducts != null && profile.BaseRecommendedProducts.Count > 0
-             ? profile.BaseRecommendedProducts
-             : profile.LastRecommendedProducts != null && profile.LastRecommendedProducts.Count > 0
-                 ? profile.LastRecommendedProducts
-                 : profile.LastMentionedProducts != null && profile.LastMentionedProducts.Count > 0
-                     ? profile.LastMentionedProducts
-                     : profile.LastComparedProducts;
+            var sourceNames = BuildFollowUpSourceNames(profile, normalizedMessage, intent);
 
             if (sourceNames == null || sourceNames.Count == 0)
             {
@@ -103,7 +94,15 @@ namespace Chatbot.API.Services
                 .Select(g => g.First())
                 .ToList();
 
-            products = ProductExclusionHelper.ApplyExclusions(products, intent, profile);
+            var resolvedProducts = products
+    .Where(x => !string.IsNullOrWhiteSpace(x.Ten) && allowedNames.Contains(x.Ten))
+    .GroupBy(x => x.Id)
+    .Select(g => g.First())
+    .ToList();
+
+            products = isPickBest
+                ? resolvedProducts
+                : ProductExclusionHelper.ApplyExclusions(resolvedProducts, intent, profile);
 
             _logger.LogInformation(
                 "Follow-up rerank candidates after strict filter. ConversationId: {ConversationId}, Count: {Count}, Products: {Products}",
@@ -138,7 +137,7 @@ namespace Chatbot.API.Services
             if (!string.IsNullOrWhiteSpace(intent.Category))
             {
                 products = products
-                    .Where(x => (x.Loai ?? string.Empty).Contains(intent.Category, StringComparison.OrdinalIgnoreCase))
+                    .Where(x => IsSameCategory(x.Loai, intent.Category))
                     .ToList();
             }
 
@@ -153,11 +152,9 @@ namespace Chatbot.API.Services
             if (intent.ExcludedCategories.Any())
             {
                 products = products
-                    .Where(x => !intent.ExcludedCategories.Any(ex =>
-                        (x.Loai ?? string.Empty).Contains(ex, StringComparison.OrdinalIgnoreCase)))
+                    .Where(x => !intent.ExcludedCategories.Any(ex => IsSameCategory(x.Loai, ex)))
                     .ToList();
             }
-
             products = ProductExclusionHelper.ApplyExclusions(products, intent, profile);
 
             if (products.Count == 0)
@@ -224,6 +221,67 @@ namespace Chatbot.API.Services
                     {
                         products = filteredAlternatives;
                     }
+                }
+            }
+            var normalizedText = NormalizeText(normalizedMessage);
+
+            if (LooksLikeCheaperQuestion(normalizedText))
+            {
+                var cheapest = products
+                    .OrderBy(x => x.Gia)
+                    .ThenByDescending(x => x.SoLuong)
+                    .FirstOrDefault();
+
+                if (cheapest != null)
+                {
+                    await _conversationPreferenceService.UpdateCurrentRecommendedProductsAsync(
+                        conversationId,
+                        new List<ProductSummaryDto> { cheapest },
+                        "followup_price");
+
+                    return new ChatResponse
+                    {
+                        Success = true,
+                        ConversationId = conversationId,
+                        UsedAI = false,
+                        Reply =
+                            $"Trong nhóm này, **{cheapest.Ten}** rẻ hơn với giá khoảng **{cheapest.Gia:N0} VNĐ**.\n\n" +
+                            "Mẫu này phù hợp nếu bạn muốn tiết kiệm chi phí hơn.",
+                        Products = new List<ChatProductCard>
+            {
+                ChatProductCardMapper.Map(cheapest)
+            }
+                    };
+                }
+            }
+
+            if (LooksLikeMoreExpensiveQuestion(normalizedText))
+            {
+                var mostExpensive = products
+                    .OrderByDescending(x => x.Gia)
+                    .ThenByDescending(x => x.SoLuong)
+                    .FirstOrDefault();
+
+                if (mostExpensive != null)
+                {
+                    await _conversationPreferenceService.UpdateCurrentRecommendedProductsAsync(
+                        conversationId,
+                        new List<ProductSummaryDto> { mostExpensive },
+                        "followup_price");
+
+                    return new ChatResponse
+                    {
+                        Success = true,
+                        ConversationId = conversationId,
+                        UsedAI = false,
+                        Reply =
+                            $"Trong nhóm này, **{mostExpensive.Ten}** có giá cao hơn, khoảng **{mostExpensive.Gia:N0} VNĐ**.\n\n" +
+                            "Mẫu này phù hợp nếu bạn muốn cân nhắc lựa chọn cao hơn trong nhóm.",
+                        Products = new List<ChatProductCard>
+            {
+                ChatProductCardMapper.Map(mostExpensive)
+            }
+                    };
                 }
             }
             products = ApplyFollowUpSemanticOrdering(products, intent, normalizedMessage);
@@ -603,6 +661,128 @@ namespace Chatbot.API.Services
             }
 
             return $"{product.Ten} đang cân bằng tốt giữa giá, độ dễ dùng và nhu cầu hằng ngày";
+        }
+        private static List<string> BuildFollowUpSourceNames(
+    CustomerPreferenceProfile profile,
+    string normalizedMessage,
+    ParsedIntent intent)
+        {
+            var text = NormalizeText(normalizedMessage);
+
+            bool wantsAlternative =
+                text.Contains("mau khac") ||
+                text.Contains("xe khac") ||
+                text.Contains("con khac") ||
+                text.Contains("khac di") ||
+                text.Contains("doi mau") ||
+                text.Contains("goi y khac") ||
+                text.Contains("tu van lai") ||
+                text.Contains("loc lai");
+
+            bool isPickBest =
+                string.Equals(intent.FollowUpType, "pick_best", StringComparison.OrdinalIgnoreCase);
+
+            var names = new List<string>();
+
+            if (wantsAlternative)
+            {
+                if (profile.CurrentRecommendedProducts?.Count > 0)
+                    names.AddRange(profile.CurrentRecommendedProducts);
+                else if (profile.LastRecommendedProducts?.Count > 0)
+                    names.AddRange(profile.LastRecommendedProducts);
+                else if (profile.BaseRecommendedProducts?.Count > 0)
+                    names.AddRange(profile.BaseRecommendedProducts);
+            }
+            else
+            {
+                if (profile.CurrentRecommendedProducts?.Count > 0)
+                    names.AddRange(profile.CurrentRecommendedProducts);
+                else if (profile.LastRecommendedProducts?.Count > 0)
+                    names.AddRange(profile.LastRecommendedProducts);
+                else if (profile.BaseRecommendedProducts?.Count > 0)
+                    names.AddRange(profile.BaseRecommendedProducts);
+            }
+
+            if (names.Count == 0 && profile.LastMentionedProducts?.Count > 0)
+                names.AddRange(profile.LastMentionedProducts);
+
+            if (names.Count == 0 && profile.LastComparedProducts?.Count > 0 && isPickBest)
+                names.AddRange(profile.LastComparedProducts);
+
+            return names
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        private static bool IsSameCategory(string? actualCategory, string requestedCategory)
+        {
+            var actual = NormalizeCategory(actualCategory);
+            var requested = NormalizeCategory(requestedCategory);
+
+            return !string.IsNullOrWhiteSpace(actual) &&
+                   string.Equals(actual, requested, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string NormalizeCategory(string? category)
+        {
+            var text = NormalizeText(category);
+
+            if (text.Contains("tay ga") || text.Contains("xe ga") || text == "ga")
+                return "xe ga";
+
+            if (text.Contains("xe so") || text == "so")
+                return "xe so";
+
+            if (text.Contains("con tay") || text.Contains("xe con"))
+                return "con tay";
+
+            return text;
+        }
+        private static bool LooksLikeCheaperQuestion(string text)
+        {
+            text = NormalizeText(text);
+
+            return text.Contains("re hon") ||
+                   text.Contains("xe nao re hon") ||
+                   text.Contains("mau nao re hon") ||
+                   text.Contains("con nao re hon") ||
+                   text.Contains("gia re hon") ||
+                   text.Contains("mem hon") ||
+                   text.Contains("gia thap hon") ||
+                   text.Contains("it tien hon") ||
+                   text.Contains("tiet kiem hon");
+        }
+
+        private static bool LooksLikeMoreExpensiveQuestion(string text)
+        {
+            text = NormalizeText(text);
+
+            return text.Contains("dat hon") ||
+                   text.Contains("xe nao dat hon") ||
+                   text.Contains("mau nao dat hon") ||
+                   text.Contains("cao hon") ||
+                   text.Contains("xin hon") ||
+                   text.Contains("cao cap hon");
+        }
+        private static string NormalizeText(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return string.Empty;
+
+            return value.Trim().ToLowerInvariant()
+                .Replace('à', 'a').Replace('á', 'a').Replace('ạ', 'a').Replace('ả', 'a').Replace('ã', 'a')
+                .Replace('â', 'a').Replace('ầ', 'a').Replace('ấ', 'a').Replace('ậ', 'a').Replace('ẩ', 'a').Replace('ẫ', 'a')
+                .Replace('ă', 'a').Replace('ằ', 'a').Replace('ắ', 'a').Replace('ặ', 'a').Replace('ẳ', 'a').Replace('ẵ', 'a')
+                .Replace('è', 'e').Replace('é', 'e').Replace('ẹ', 'e').Replace('ẻ', 'e').Replace('ẽ', 'e')
+                .Replace('ê', 'e').Replace('ề', 'e').Replace('ế', 'e').Replace('ệ', 'e').Replace('ể', 'e').Replace('ễ', 'e')
+                .Replace('ì', 'i').Replace('í', 'i').Replace('ị', 'i').Replace('ỉ', 'i').Replace('ĩ', 'i')
+                .Replace('ò', 'o').Replace('ó', 'o').Replace('ọ', 'o').Replace('ỏ', 'o').Replace('õ', 'o')
+                .Replace('ô', 'o').Replace('ồ', 'o').Replace('ố', 'o').Replace('ộ', 'o').Replace('ổ', 'o').Replace('ỗ', 'o')
+                .Replace('ơ', 'o').Replace('ờ', 'o').Replace('ớ', 'o').Replace('ợ', 'o').Replace('ở', 'o').Replace('ỡ', 'o')
+                .Replace('ù', 'u').Replace('ú', 'u').Replace('ụ', 'u').Replace('ủ', 'u').Replace('ũ', 'u')
+                .Replace('ư', 'u').Replace('ừ', 'u').Replace('ứ', 'u').Replace('ự', 'u').Replace('ử', 'u').Replace('ữ', 'u')
+                .Replace('ỳ', 'y').Replace('ý', 'y').Replace('ỵ', 'y').Replace('ỷ', 'y').Replace('ỹ', 'y')
+                .Replace('đ', 'd');
         }
     }
 
