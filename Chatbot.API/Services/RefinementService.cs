@@ -2985,27 +2985,27 @@ namespace Chatbot.API.Services
             intent.NeedsLowSeat |= profile.NeedsLowSeat;
         }
         private static bool LooksLikeRecommendationContext(CustomerPreferenceProfile profile)
-        {
-            if (profile == null)
-                return false;
+{
+    if (profile == null)
+        return false;
 
-            bool hasRealRecommendationSignals =
-                !string.IsNullOrWhiteSpace(profile.Target) ||
-                !string.IsNullOrWhiteSpace(profile.PreferredCategory) ||
-                profile.PriceMin.HasValue ||
-                profile.PriceMax.HasValue ||
-                profile.TargetPrice.HasValue ||
-                profile.PrefersFemaleStyle ||
-                profile.PrefersMaleStyle ||
-                profile.ForWork ||
-                profile.ForSchool ||
-                profile.WantsFuelSaving ||
-                profile.WantsLargeStorage ||
-                profile.WantsEasyControl ||
-                profile.NeedsLowSeat;
+    bool hasRealRecommendationSignals =
+        !string.IsNullOrWhiteSpace(profile.Target) ||
+        !string.IsNullOrWhiteSpace(profile.PreferredCategory) ||
+        profile.PriceMin.HasValue ||
+        profile.PriceMax.HasValue ||
+        profile.TargetPrice.HasValue ||
+        profile.PrefersFemaleStyle ||
+        profile.PrefersMaleStyle ||
+        profile.ForWork ||
+        profile.ForSchool ||
+        profile.WantsFuelSaving ||
+        profile.WantsLargeStorage ||
+        profile.WantsEasyControl ||
+        profile.NeedsLowSeat;
 
-            return hasRealRecommendationSignals;
-        }
+    return hasRealRecommendationSignals;
+}
         private async Task<string> RewriteIfEnabledAsync(string normalizedMessage, string draftReply)
         {
             if (!_recommendationOptions.EnableLlmReasons)

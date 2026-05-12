@@ -93,6 +93,11 @@ namespace Chatbot.API.Services
                 return null;
             }
             var targetNames = ResolveComparisonTargets(effectiveIntent, effectiveProfile, normalizedMessage);
+            var unknownTarget = ExtractUnknownComparisonTarget(normalizedMessage, targetNames);
+            if (targetNames.Count == 1 && !string.IsNullOrWhiteSpace(unknownTarget))
+            {
+                targetNames.Add(unknownTarget);
+            }
             if (targetNames.Count < 2 &&
     HasOrdinalReferenceInMessage(normalizedMessage) &&
     (profile?.LastRecommendedProducts == null || profile.LastRecommendedProducts.Count == 0))
@@ -628,13 +633,27 @@ text.Contains("cac xe vua tu van")
                 return compareAllProducts;
             }
 
-            if (
-    !hasOrdinalReference &&
-    intent?.MentionedProducts != null &&
-    intent.MentionedProducts.Count > 0
-)
+            if (intent?.MentionedProducts != null &&
+    intent.MentionedProducts.Count > 0 &&
+    (!hasOrdinalReference || ordinalProducts.Count < 2))
             {
                 candidates.AddRange(intent.MentionedProducts);
+            }
+            if (candidates.Count == 1 && LooksLikeCompareWithContext(message))
+            {
+                var lastLookup = FirstNonEmpty(
+                    profile?.LastResolvedProductName,
+                    profile?.LastLookupProductName);
+
+                if (!string.IsNullOrWhiteSpace(lastLookup) &&
+                    !candidates.Any(x =>
+                        string.Equals(
+                            NormalizeText(x),
+                            NormalizeText(lastLookup),
+                            StringComparison.OrdinalIgnoreCase)))
+                {
+                    candidates.Insert(0, lastLookup);
+                }
             }
             if (!wantsCompareAll)
             {
@@ -2750,6 +2769,59 @@ text.Contains("cac xe vua tu van")
                 text.Contains("thap hon");
 
             return asksOther && asksRelative;
+        }
+        private static bool LooksLikeCompareWithContext(string message)
+        {
+            var text = NormalizeText(message);
+
+            return text.Contains("so sanh") ||
+                   text.Contains("so voi") ||
+                   text.StartsWith("voi ") ||
+                   text.Contains(" voi ") ||
+                   text.Contains("khac gi") ||
+                   text.Contains("hon ") ||
+                   text.Contains("tot hon") ||
+                   text.Contains("re hon") ||
+                   text.Contains("dat hon");
+        }
+
+        private static string? FirstNonEmpty(params string?[] values)
+        {
+            return values.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+        }
+
+        private static string? ExtractUnknownComparisonTarget(string message, IReadOnlyCollection<string> knownTargets)
+        {
+            var text = NormalizeText(message);
+            if (string.IsNullOrWhiteSpace(text) || knownTargets.Count == 0)
+                return null;
+
+            var match = Regex.Match(
+                text,
+                @"\b(?:voi|va)\s+(?:xe\s+|mau\s+|con\s+)?(?<target>[a-z0-9][a-z0-9\s]{1,40})$",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            if (!match.Success)
+                return null;
+
+            var candidate = match.Groups["target"].Value.Trim();
+            candidate = Regex.Replace(candidate, @"\b(gia|bao nhieu|con hang|khong|thi sao)\b", " ", RegexOptions.IgnoreCase);
+            candidate = Regex.Replace(candidate, @"\s+", " ").Trim();
+
+            if (string.IsNullOrWhiteSpace(candidate))
+                return null;
+
+            if (knownTargets.Any(target =>
+                    NormalizeText(target).Contains(candidate, StringComparison.OrdinalIgnoreCase) ||
+                    candidate.Contains(NormalizeText(target), StringComparison.OrdinalIgnoreCase)))
+            {
+                return null;
+            }
+
+            if (ProductAliases.ContainsKey(candidate))
+                return null;
+
+            return candidate;
         }
     }
 }

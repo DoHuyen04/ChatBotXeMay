@@ -380,6 +380,18 @@ namespace Chatbot.API.Services.Conversation
        text.Contains("dễ chống chân") || text.Contains("de chong chan") ||
        text.Contains("đi làm") || text.Contains("di lam") ||
        text.Contains("đi học") || text.Contains("di hoc") ||
+       text.Contains("may khoe") ||
+text.Contains("may manh") ||
+text.Contains("khoe hon") ||
+text.Contains("manh hon") ||
+text.Contains("boc hon") ||
+text.Contains("di xa") ||
+text.Contains("di xa khoe") ||
+text.Contains("di xa tot") ||
+text.Contains("xe yeu") ||
+text.Contains("may yeu") ||
+text.Contains("loai xe yeu") ||
+text.Contains("bo xe yeu") ||
        parsedIntent.WantsLargeStorage ||
        parsedIntent.WantsFuelSaving ||
        parsedIntent.WantsEasyControl ||

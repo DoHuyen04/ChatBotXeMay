@@ -30,9 +30,14 @@ public class CompareServiceTests
             new CustomerPreferenceProfile());
 
         response.Should().NotBeNull();
-        response!.Reply.Should().Contain("Chốt lại");
-        response.Reply.Should().Contain("cốp rộng");
+        response!.Reply.Should().Contain("Honda Vision");
         response.Reply.Should().Contain("Honda Lead");
+        response.Reply.Should().Contain("32,000,000");
+        response.Reply.Should().Contain("cốp");
+        response.Reply.Should().Contain("nghiêng");
+        response.Products.Should().NotBeNull();
+        response.Products!.Select(x => x.Ten).Should().Equal("Honda Vision", "Honda Lead");
+        response.Products!.Select(x => x.Gia).Should().Equal(32_000_000m, 42_000_000m);
     }
 
     [Fact]
@@ -54,9 +59,13 @@ public class CompareServiceTests
             new CustomerPreferenceProfile());
 
         response.Should().NotBeNull();
-        response!.Reply.Should().Contain("Chốt lại");
+        response!.Reply.Should().Contain("Honda Vision");
+        response.Reply.Should().Contain("Honda Lead");
+        response.Reply.Should().Contain("Honda Air Blade");
         response.Reply.Should().Contain("dễ chống chân");
-        response.Reply.Should().Contain("Honda Vision");
+        response.Reply.Should().Contain("nghiêng");
+        response.Products.Should().NotBeNull();
+        response.Products!.Select(x => x.Ten).Should().Equal("Honda Vision", "Honda Lead", "Honda Air Blade");
     }
 
     [Fact]
@@ -77,9 +86,14 @@ public class CompareServiceTests
             new CustomerPreferenceProfile());
 
         response.Should().NotBeNull();
-        response!.Reply.Should().NotContain("Chốt lại");
-        response.Reply.Should().NotContain("nên chọn");
-        response.Reply.Should().Contain("nói thêm tiêu chí");
+        response!.Reply.Should().Contain("Honda Vision");
+        response.Reply.Should().Contain("Honda Lead");
+        response.Reply.Should().Contain("32,000,000");
+        response.Reply.Should().Contain("ưu điểm");
+        response.Reply.Should().Contain("nhược điểm");
+        response.Products.Should().NotBeNull();
+        response.Products!.Select(x => x.Ten).Should().Equal("Honda Vision", "Honda Lead");
+        response.Products!.Select(x => x.Gia).Should().Equal(32_000_000m, 42_000_000m);
     }
 
     [Fact]
@@ -195,8 +209,10 @@ public class CompareServiceTests
         response.Should().NotBeNull();
         response!.Products.Should().NotBeNull();
         response.Products!.Select(x => x.Ten).Should().Equal("Honda PCX", "Honda Cub 125");
-        response.Reply.Should().Contain("Chốt lại");
+        response.Reply.Should().Contain("Honda PCX");
+        response.Reply.Should().Contain("Honda Cub 125");
         response.Reply.Should().Contain("tiết kiệm xăng");
+        response.Reply.Should().Contain("nghiêng");
     }
 
     private static CompareService BuildService(List<ProductSummaryDto> products)
@@ -228,7 +244,8 @@ public class CompareServiceTests
         return new CompareService(
             toolClient.Object,
             preferenceService.Object,
-            logger.Object);
+            logger.Object,
+            ragService.Object);
     }
 
     private static List<ProductSummaryDto> BuildProducts()

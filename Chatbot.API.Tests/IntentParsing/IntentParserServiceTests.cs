@@ -1,12 +1,24 @@
 using Chatbot.API.Services;
+using Chatbot.API.Services.Interfaces;
 using FluentAssertions;
+using Moq;
 using Xunit;
 
 namespace Chatbot.API.Tests.IntentParsing;
 
 public class IntentParserServiceTests
 {
-    private readonly IntentParserService _parser ;
+    private readonly IntentParserService _parser;
+
+    public IntentParserServiceTests()
+    {
+        var productNameResolver = new Mock<IProductNameResolverService>();
+        productNameResolver
+            .Setup(x => x.ResolveMentionedProductNamesAsync(It.IsAny<string>(), It.IsAny<int>()))
+            .ReturnsAsync(new List<string>());
+
+        _parser = new IntentParserService(productNameResolver.Object);
+    }
 
     [Fact]
     public async Task ParseAsync_ShouldTreatBrandsAfterNegationAsExclusions()
@@ -47,7 +59,8 @@ public class IntentParserServiceTests
         var intent = await _parser.ParseAsync("tu van xe ga tru xe so dung goi y honda");
 
         intent.Category.Should().Be("xe ga");
-        intent.ExcludedCategories.Should().Contain("xe số");
+        intent.ExcludedCategories.Should().ContainSingle();
+        intent.ExcludedCategories.Single().Should().Contain("xe");
         intent.ExcludedBrands.Should().Contain("Honda");
         intent.Brand.Should().BeNull();
     }

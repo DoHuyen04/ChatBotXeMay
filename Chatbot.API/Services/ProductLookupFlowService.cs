@@ -90,6 +90,11 @@ namespace Chatbot.API.Services
             var effectiveLookupField = !string.IsNullOrWhiteSpace(intent.LookupField)
                 ? intent.LookupField
                 : InferLookupField(safeLookupMessage);
+            if (string.Equals(effectiveLookupField, "detail", StringComparison.OrdinalIgnoreCase) &&
+                LooksLikeCategoryQuestion(safeLookupMessage))
+            {
+                effectiveLookupField = "category";
+            }
             _logger.LogWarning(
     "LOOKUP FIELD DEBUG => Raw={Raw}, Safe={Safe}, IntentField={IntentField}, EffectiveField={EffectiveField}",
     normalizedMessage,
@@ -103,6 +108,7 @@ namespace Chatbot.API.Services
 
             bool hasVisibleListContext =
                 profile.LastMentionedProducts?.Any() == true ||
+                profile.LastSearchProductNames?.Any() == true ||
                 profile.LastRecommendedProducts?.Any() == true ||
                 profile.CurrentRecommendedProducts?.Any() == true;
 
@@ -111,6 +117,17 @@ namespace Chatbot.API.Services
             bool hasExplicitProductSignal = HasExplicitProductSignal(normalizedMessage, intent);
             var unknownLookupCandidate = ExtractLookupCandidateFromMessage(normalizedMessage);
 
+            if (isReferenceLookupFollowUp && !hasLookupContext)
+            {
+                return new ChatResponse
+                {
+                    Success = true,
+                    ConversationId = conversationId,
+                    UsedAI = false,
+                    Reply = "Bạn đang hỏi mẫu xe nào vậy? Bạn cho mình tên xe cụ thể như Honda Vision, Yamaha Latte hoặc Air Blade để mình tư vấn chính xác nhé."
+                };
+            }
+
             bool looksLikeSpecificUnknownModel =
                 !string.IsNullOrWhiteSpace(unknownLookupCandidate) &&
                 unknownLookupCandidate.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length >= 2;
@@ -118,13 +135,29 @@ namespace Chatbot.API.Services
      hasLookupContext &&
      (
          LookupConversationRules.LooksLikeLookupFollowUp(normalizedMessage) ||
-         LooksLikeLookupFieldQuestion(normalizedMessage)
+         LooksLikeLookupFieldQuestion(normalizedMessage) ||
+         LooksLikeCriterionFollowUp(normalizedMessage)
      );
 
             bool isPriceLookup = string.Equals(effectiveLookupField, "price", StringComparison.OrdinalIgnoreCase);
             bool isStockLookup = string.Equals(effectiveLookupField, "stock", StringComparison.OrdinalIgnoreCase);
 
-           
+            if (looksLikeSpecificUnknownModel &&
+                !hasLookupContext &&
+                !LooksLikeCriterionFollowUp(normalizedMessage) &&
+                !LooksLikeCategoryQuestion(normalizedMessage) &&
+                (intent.MentionedProducts == null || intent.MentionedProducts.All(string.IsNullOrWhiteSpace)))
+            {
+                return new ChatResponse
+                {
+                    Success = true,
+                    ConversationId = conversationId,
+                    UsedAI = false,
+                    UsedTool = ToolNames.SearchProducts,
+                    Reply = await BuildLookupNotFoundReplyAsync(intent, profile, normalizedMessage),
+                    Products = new List<ChatProductCard>()
+                };
+            }
 
             // 2. Nếu hỏi tồn kho mà không nói rõ xe:
             // - có context lookup gần nhất thì cho phép follow-up
@@ -207,7 +240,8 @@ namespace Chatbot.API.Services
             ProductSummaryDto? resolvedProduct = null;
 
             var candidateNames = BuildCandidateNames(intent, profile, normalizedMessage);
-            if (CurrentMessageHasExtraNumberForMentionedProduct(normalizedMessage, intent))
+            if (CurrentMessageHasExtraNumberForMentionedProduct(normalizedMessage, intent) &&
+     !LooksLikeOrdinalReference(normalizedMessage))
             {
                 return new ChatResponse
                 {
@@ -218,10 +252,38 @@ namespace Chatbot.API.Services
                     Reply = await BuildLookupNotFoundReplyAsync(intent, profile, normalizedMessage)
                 };
             }
+            if (looksLikeSpecificUnknownModel &&
+                !LooksLikeCriterionFollowUp(normalizedMessage) &&
+                !LooksLikeCategoryQuestion(normalizedMessage) &&
+                (intent.MentionedProducts == null || intent.MentionedProducts.All(string.IsNullOrWhiteSpace)))
+            {
+                var explicitCandidate = ExtractLookupCandidateFromMessage(normalizedMessage);
+                ProductSummaryDto? explicitMatch = null;
+
+                if (!string.IsNullOrWhiteSpace(explicitCandidate))
+                {
+                    explicitMatch = await SearchBestProductByNameAsync(explicitCandidate);
+                }
+
+                if (explicitMatch == null)
+                {
+                    return new ChatResponse
+                    {
+                        Success = true,
+                        ConversationId = conversationId,
+                        UsedAI = false,
+                        UsedTool = ToolNames.SearchProducts,
+                        Reply = await BuildLookupNotFoundReplyAsync(intent, profile, normalizedMessage),
+                        Products = new List<ChatProductCard>()
+                    };
+                }
+
+                resolvedProduct = explicitMatch;
+            }
             bool hasCurrentTurnProduct =
      intent.MentionedProducts != null &&
      intent.MentionedProducts.Any(x => !string.IsNullOrWhiteSpace(x));
-            if (hasCurrentTurnProduct)
+            if (resolvedProduct == null && hasCurrentTurnProduct)
             {
                 foreach (var productName in intent.MentionedProducts
                              .Where(x => !string.IsNullOrWhiteSpace(x))
@@ -260,6 +322,10 @@ namespace Chatbot.API.Services
     profile.LastLookupProductName,
     profile.LastResolvedProductName);
             resolvedProduct ??= await ResolveBestProductAsync(intent, profile, normalizedMessage);
+            if (resolvedProduct == null && isReferenceLookupFollowUp && hasStrongLookupContext)
+            {
+                resolvedProduct = await ResolveFromLookupContextAsync(profile, normalizedMessage);
+            }
 
             if (resolvedProduct == null)
             {
@@ -295,7 +361,8 @@ namespace Chatbot.API.Services
     string.IsNullOrWhiteSpace(effectiveLookupField) ||
     effectiveLookupField == "detail" ||
     effectiveLookupField == "price" ||
-    effectiveLookupField == "stock";
+    effectiveLookupField == "stock" ||
+    effectiveLookupField == "category";
 
             return new ChatResponse
             {
@@ -416,6 +483,9 @@ namespace Chatbot.API.Services
             if (profile.LastMentionedProducts != null && profile.LastMentionedProducts.Count > 0)
                 candidates.AddRange(profile.LastMentionedProducts);
 
+            if (profile.LastSearchProductNames != null && profile.LastSearchProductNames.Count > 0)
+                candidates.AddRange(profile.LastSearchProductNames);
+
             if (profile.LastRecommendedProducts != null && profile.LastRecommendedProducts.Count > 0)
                 candidates.AddRange(profile.LastRecommendedProducts);
 
@@ -431,15 +501,42 @@ namespace Chatbot.API.Services
         }
         private static string? ExtractLookupCandidateFromMessage(string? message)
         {
+            var originalText = NormalizeText(message);
+            if (IsLookupReferenceLikeMessage(originalText) && LooksLikeCriterionFollowUp(originalText))
+                return null;
+
             var text = CleanLookupCandidateText(message);
 
             if (string.IsNullOrWhiteSpace(text))
                 return null;
-
+            if (IsLookupReferenceLikeMessage(text) && LooksLikeCriterionFollowUp(text))
+                return null;
+            if (LooksLikeOrdinalReference(text))
+                return null;
             if (IsGenericLookupWord(text))
                 return null;
 
             return text;
+        }
+        private static bool LooksLikeOrdinalReference(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            text = NormalizeText(text);
+
+            return text.Contains("thu 1") ||
+                   text.Contains("thu nhat") ||
+                   text.Contains("thu 2") ||
+                   text.Contains("thu hai") ||
+                   text.Contains("thu 3") ||
+                   text.Contains("thu ba") ||
+                   text.Contains("dau tien") ||
+                   text.Contains("xe dau") ||
+                   text.Contains("mau dau") ||
+                   text.Contains("xe cuoi") ||
+                   text.Contains("mau cuoi") ||
+                   text.Contains("cuoi cung");
         }
         private static string CleanLookupCandidateText(string? message)
         {
@@ -447,6 +544,24 @@ namespace Chatbot.API.Services
                 return string.Empty;
 
             var text = NormalizeText(message);
+
+            text = Regex.Replace(
+                text,
+                @"\bco\s+phai\s+(?:la\s+)?(?:xe\s+)?(?:tay\s+ga|xe\s+ga|xe\s+so|con\s+tay)\s+khong\b",
+                " ",
+                RegexOptions.IgnoreCase);
+
+            text = Regex.Replace(
+                text,
+                @"\b(?:con\s+hang|con|co)\s+(?:khong|ko|k)\b\s*$",
+                " ",
+                RegexOptions.IgnoreCase);
+
+            text = Regex.Replace(
+                text,
+                @"\b(?:gia|bao\s+nhieu|co\s+khong|con\s+khong)\b\s*$",
+                " ",
+                RegexOptions.IgnoreCase);
 
             text = Regex.Replace(
                 text,
@@ -566,7 +681,54 @@ namespace Chatbot.API.Services
         {
             var text = NormalizeText(normalizedMessage);
             int index = ExtractReferencedIndexSafe(normalizedMessage);
+            if (index >= 0)
+            {
+                var ordinalSources = new List<List<string>>();
 
+                if (profile.LastRecommendedProducts != null && profile.LastRecommendedProducts.Count > 0)
+                    ordinalSources.Add(profile.LastRecommendedProducts);
+
+                if (profile.CurrentRecommendedProducts != null && profile.CurrentRecommendedProducts.Count > 0)
+                    ordinalSources.Add(profile.CurrentRecommendedProducts);
+
+                if (profile.BaseRecommendedProducts != null && profile.BaseRecommendedProducts.Count > 0)
+                    ordinalSources.Add(profile.BaseRecommendedProducts);
+
+                if (profile.LastMentionedProducts != null && profile.LastMentionedProducts.Count > 0)
+                    ordinalSources.Add(profile.LastMentionedProducts);
+
+                if (profile.LastLookupCandidateNames != null && profile.LastLookupCandidateNames.Count > 0)
+                    ordinalSources.Add(profile.LastLookupCandidateNames);
+
+                foreach (var source in ordinalSources)
+                {
+                    var cleanSource = source
+                        .Where(x => !string.IsNullOrWhiteSpace(x))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    if (cleanSource.Count == 0)
+                        continue;
+
+                    string? selectedOrdinalName = null;
+
+                    if (index == int.MaxValue)
+                    {
+                        selectedOrdinalName = cleanSource.Last();
+                    }
+                    else if (index < cleanSource.Count)
+                    {
+                        selectedOrdinalName = cleanSource[index];
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(selectedOrdinalName))
+                    {
+                        var product = await SearchBestProductByNameAsync(selectedOrdinalName);
+                        if (product != null)
+                            return product;
+                    }
+                }
+            }
             var listCandidates = new List<string>();
 
             if (profile.LastLookupCandidateNames != null)
@@ -578,6 +740,12 @@ namespace Chatbot.API.Services
             if (profile.LastMentionedProducts != null)
             {
                 listCandidates.AddRange(profile.LastMentionedProducts
+                    .Where(x => !string.IsNullOrWhiteSpace(x)));
+            }
+
+            if (profile.LastSearchProductNames != null)
+            {
+                listCandidates.AddRange(profile.LastSearchProductNames
                     .Where(x => !string.IsNullOrWhiteSpace(x)));
             }
 
@@ -944,6 +1112,11 @@ namespace Chatbot.API.Services
                 return "engine_strength";
             }
             if (text.Contains("hop voi ai") ||
+    text.Contains("hop nu") ||
+    text.Contains("hop voi nu") ||
+    text.Contains("phu hop voi nu") ||
+    text.Contains("phu hop cho nu") ||
+    text.Contains("cho nu khong") ||
     text.Contains("phu hop voi ai") ||
     text.Contains("danh cho ai") ||
     text.Contains("ai nen mua") ||
@@ -1208,6 +1381,27 @@ namespace Chatbot.API.Services
                    normalizedMessage.Contains("la xe") ||
                    normalizedMessage.Contains("thuoc loai") ||
                    normalizedMessage.Contains("thuoc nhom");
+        }
+
+        private static bool LooksLikeCriterionFollowUp(string normalizedMessage)
+        {
+            var text = NormalizeText(normalizedMessage);
+
+            return text.Contains("thi sao") ||
+                   text.Contains("the nao") ||
+                   text.Contains("hop khong") ||
+                   text.Contains("hop nu") ||
+                   text.Contains("hop voi nu") ||
+                   text.Contains("phu hop voi nu") ||
+                   text.Contains("phu hop cho nu") ||
+                   text.Contains("cho nu khong") ||
+                   text.Contains("on khong") ||
+                   text.Contains("duoc khong") ||
+                   text.Contains("di lam") ||
+                   text.Contains("di hoc") ||
+                   text.Contains("tiet kiem xang") ||
+                   text.Contains("cop rong") ||
+                   text.Contains("de di");
         }
 
         private static string? ResolveAskedCategory(string normalizedMessage)

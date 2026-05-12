@@ -29,9 +29,82 @@ namespace Chatbot.API.Services.Conversation
                 routing.Reason = "Forced by pending order lookup state";
                 return routing;
             }
+            if ((string.Equals(conversationProfile?.ActiveFlow, ChatFlowType.OrderLookup, StringComparison.OrdinalIgnoreCase) ||
+                 conversationProfile?.LastResolvedOrderId.HasValue == true ||
+                 conversationProfile?.HasPendingOrderLookup == true) &&
+                IsOrderReferenceFollowUp(text))
+            {
+                routing.FlowType = ChatFlowType.OrderLookup;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = false;
+                routing.Reason = "Forced by active order lookup follow-up";
+                return routing;
+            }
+            if (LooksLikePolicyQuestion(text, effectiveIntent))
+            {
+                routing.FlowType = ChatFlowType.RagPolicy;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = true;
+                routing.Reason = "Forced by policy/FAQ question";
+                return routing;
+            }
             bool hasRecommendationContext = HasRecommendationContext(conversationProfile);
             bool hasCompareContext = HasCompareContext(conversationProfile);
             ResolveOrdinalProductsIfNeeded(effectiveIntent, conversationProfile, normalizedMessage);
+            bool hasLookupContext = HasLookupContext(conversationProfile);
+
+            if (LooksLikeSemanticRecommendationRequest(text, effectiveIntent))
+            {
+                effectiveIntent.IntentType = "recommend";
+                effectiveIntent.RouteFlow = ChatFlowType.Recommendation;
+                effectiveIntent.IsOpenRecommendation = true;
+                effectiveIntent.IsFollowUp = false;
+                effectiveIntent.IsProductSearch = false;
+                effectiveIntent.IsDirectProductLookup = false;
+                effectiveIntent.LookupField = null;
+                effectiveIntent.LookupTargetType = null;
+
+                routing.FlowType = ChatFlowType.Recommendation;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = false;
+                routing.Reason = "Semantic recommendation phrase";
+                return routing;
+            }
+
+            if (hasRecommendationContext && LooksLikeVagueRecommendationProductReference(text))
+            {
+                effectiveIntent.IntentType = "followup";
+                effectiveIntent.RouteFlow = ChatFlowType.RecommendationFollowUp;
+                effectiveIntent.IsFollowUp = true;
+                effectiveIntent.FollowUpType = "recommendation_product_reference";
+                effectiveIntent.IsDirectProductLookup = false;
+                effectiveIntent.LookupField = null;
+
+                routing.FlowType = ChatFlowType.RecommendationFollowUp;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = false;
+                routing.Reason = "Vague product reference from active recommendation context";
+                return routing;
+            }
+
+            if (hasLookupContext && !hasRecommendationContext && IsLookupReferenceFollowUp(text))
+            {
+                effectiveIntent.IntentType = "product_lookup";
+                effectiveIntent.RouteFlow = ChatFlowType.ProductLookup;
+                effectiveIntent.IsDirectProductLookup = true;
+                effectiveIntent.IsFollowUp = true;
+
+                routing.FlowType = ChatFlowType.ProductLookup;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = false;
+                routing.Reason = "Lookup reference follow-up from product context";
+                return routing;
+            }
             if (LooksLikeOrdinalCompareRequest(text) &&
     effectiveIntent.MentionedProducts != null &&
     effectiveIntent.MentionedProducts.Count >= 2)
@@ -52,7 +125,63 @@ namespace Chatbot.API.Services.Conversation
                 routing.Reason = "Ordinal compare request from active recommendation list";
                 return routing;
             }
-            bool hasLookupContext = HasLookupContext(conversationProfile);
+            if (hasRecommendationContext &&
+    !hasCompareContext &&
+    LooksLikeRecommendationDecisionQuestion(text))
+            {
+                effectiveIntent.IntentType = "recommend";
+                effectiveIntent.RouteFlow = ChatFlowType.RecommendationFollowUp;
+                effectiveIntent.IsFollowUp = true;
+                effectiveIntent.FollowUpType = "pick_best";
+                effectiveIntent.KeepConstraints = true;
+                effectiveIntent.IsDirectCompare = false;
+                effectiveIntent.IsDirectProductLookup = false;
+                effectiveIntent.IsProductSearch = false;
+                effectiveIntent.LookupField = null;
+
+                routing.FlowType = ChatFlowType.RecommendationFollowUp;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = false;
+                routing.Reason = "Pick best from active recommendation context by decision question";
+                return routing;
+            }
+            if (LooksLikeCompareWithOneExplicitProduct(text, effectiveIntent, conversationProfile))
+            {
+                effectiveIntent.IntentType = "compare";
+                effectiveIntent.RouteFlow = ChatFlowType.Compare;
+                effectiveIntent.IsDirectCompare = true;
+                effectiveIntent.IsOpenRecommendation = false;
+                effectiveIntent.IsFollowUp = true;
+                effectiveIntent.FollowUpType = "compare_with_context";
+                effectiveIntent.IsDirectProductLookup = false;
+                effectiveIntent.IsProductSearch = false;
+                effectiveIntent.LookupField = null;
+
+                routing.FlowType = ChatFlowType.Compare;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = false;
+                routing.Reason = "Compare one explicit product with last lookup context";
+                return routing;
+            }
+            if (LooksLikeExplicitProductLookupOverride(text, effectiveIntent))
+            {
+                effectiveIntent.IntentType = "product_lookup";
+                effectiveIntent.RouteFlow = ChatFlowType.ProductLookup;
+                effectiveIntent.IsDirectProductLookup = true;
+                effectiveIntent.IsFollowUp = false;
+                effectiveIntent.FollowUpType = null;
+                effectiveIntent.IsOpenRecommendation = false;
+                effectiveIntent.IsProductSearch = false;
+
+                routing.FlowType = ChatFlowType.ProductLookup;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = false;
+                routing.Reason = "Explicit product lookup overrides recommendation context";
+                return routing;
+            }
             if (ShouldForceSoftRecommendationRefinement(
         text,
         effectiveIntent,
@@ -938,6 +1067,12 @@ namespace Chatbot.API.Services.Conversation
             if (!hasLookupContext && !hasRecommendationContext)
                 return false;
             if (hasRecommendationContext &&
+    LooksLikeRecommendationRefinementText(message) &&
+    !IsLookupReferenceFollowUp(message))
+            {
+                return false;
+            }
+            if (hasRecommendationContext &&
     string.Equals(effectiveIntent.FollowUpType, "soft_preference", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
@@ -1150,6 +1285,17 @@ namespace Chatbot.API.Services.Conversation
                    text.Contains("con do") ||
                    text.Contains("xe đó") ||
                    text.Contains("xe do") ||
+                   text.Contains("xe thu 2") ||
+text.Contains("mau thu 2") ||
+text.Contains("con thu 2") ||
+text.Contains("xe thu hai") ||
+text.Contains("mau thu hai") ||
+text.Contains("con thu hai") ||
+text.Contains("xe so 2") ||
+text.Contains("mau so 2") ||
+text.Contains("con so 2") ||
+text.Contains("thu 2") ||
+text.Contains("thu hai") ||
                    text.Contains("mẫu kia") ||
                    text.Contains("con kia") ||
                    text.Contains("mau kia") ||
@@ -1157,6 +1303,112 @@ namespace Chatbot.API.Services.Conversation
                    text.Contains("con dau tien") ||
                    text.Contains("mau dau tien") ||
                    text.Contains("xe dau tien");
+        }
+
+        private static bool LooksLikeVagueRecommendationProductReference(string text)
+        {
+            text = NormalizeText(text);
+
+            bool hasVagueReference =
+                text.Contains("xe nay") ||
+                text.Contains("mau nay") ||
+                text.Contains("con nay") ||
+                text.Contains("chiec nay") ||
+                text.Contains("cai nay");
+
+            bool hasOrdinalReference =
+                text.Contains("dau tien") ||
+                text.Contains("thu nhat") ||
+                text.Contains("thu 1") ||
+                text.Contains("cuoi") ||
+                text.Contains("thu 2") ||
+                text.Contains("thu hai") ||
+                text.Contains("thu 3") ||
+                text.Contains("thu ba");
+
+            return hasVagueReference && !hasOrdinalReference;
+        }
+
+        private static bool LooksLikeSemanticRecommendationRequest(string text, ParsedIntent intent)
+        {
+            text = NormalizeText(text);
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            if (intent?.MentionedProducts?.Any(x => !string.IsNullOrWhiteSpace(x)) == true)
+                return false;
+
+            var hasConnector =
+                text.Contains(" nhung ") ||
+                text.Contains(" ma ") ||
+                text.Contains(" uu tien ") ||
+                text.Contains(" muon ");
+
+            var hasNeed =
+                !string.IsNullOrWhiteSpace(intent?.Category) ||
+                !string.IsNullOrWhiteSpace(intent?.Target) ||
+                intent?.ForSchool == true ||
+                intent?.ForWork == true ||
+                intent?.WantsFuelSaving == true ||
+                intent?.WantsLargeStorage == true ||
+                intent?.WantsEasyControl == true ||
+                intent?.NeedsLowSeat == true ||
+                intent?.RequestedStyles?.Any() == true ||
+                text.Contains("xe ga") ||
+                text.Contains("xe so") ||
+                text.Contains("may khoe") ||
+                text.Contains("may manh") ||
+                text.Contains("tiet kiem xang") ||
+                text.Contains("di hoc") ||
+                text.Contains("di lam") ||
+                text.Contains("xe nu") ||
+                text.Contains("cho nu") ||
+                text.Contains("hop nu") ||
+                text.Contains("gia re");
+
+            return hasNeed && (hasConnector || text.StartsWith("xe "));
+        }
+
+        private static bool LooksLikeExplicitProductLookupOverride(string text, ParsedIntent intent)
+        {
+            text = NormalizeText(text);
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            bool hasLookupCue =
+                Regex.IsMatch(text, @"\b(cho\s+xem|xem|gia\s+xe|gia|con\s+hang|ton\s+kho)\b", RegexOptions.IgnoreCase) ||
+                Regex.IsMatch(text, @"\b.+\s+(?:con\s+hang|con|co)\s+(?:khong|ko|k)\b", RegexOptions.IgnoreCase);
+
+            if (!hasLookupCue)
+                return false;
+
+            if (intent.MentionedProducts?.Any(x => !string.IsNullOrWhiteSpace(x)) == true)
+                return true;
+
+            var candidate = Regex.Replace(
+                text,
+                @"\b(cho\s+xem|xem\s+thu|xem|gia\s+xe|gia|bao\s+nhieu|con\s+hang|ton\s+kho|co\s+khong|con\s+khong|xe|mau|con)\b",
+                " ",
+                RegexOptions.IgnoreCase);
+
+            candidate = Regex.Replace(candidate, @"\b(khong|ko|k)\b\s*$", " ", RegexOptions.IgnoreCase);
+            candidate = Regex.Replace(candidate, @"\s+", " ").Trim();
+
+            if (string.IsNullOrWhiteSpace(candidate))
+                return false;
+
+            var tokens = candidate.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length < 2)
+                return false;
+
+            bool containsKnownBrand =
+                ContainsAny(candidate, "honda", "yamaha", "suzuki", "sym", "piaggio");
+
+            bool isOnlyBrand =
+                containsKnownBrand &&
+                tokens.Length == 1;
+
+            return !isOnlyBrand && (containsKnownBrand || tokens.Any(t => t.Any(char.IsDigit)));
         }
 
         private static bool IsOrderReferenceFollowUp(string text)
@@ -1172,6 +1424,10 @@ namespace Chatbot.API.Services.Conversation
                    text.Contains("co giao chua") ||
                    text.Contains("giao chua") ||
                    text.Contains("dang giao chua") ||
+                   text.Contains("thanh toan chua") ||
+                   text.Contains("da thanh toan") ||
+                   text.Contains("tra tien chua") ||
+                   text.Contains("da tra tien") ||
                    text.Contains("trang thai sao") ||
                    text.Contains("tinh trang sao") ||
                    text.Contains("don toi dau roi") ||
@@ -2063,6 +2319,97 @@ text.Contains("khi mua xe") ||
                 "cao cap hon",
                 "xin hon",
                 "ngau hon");
+        }
+        private static bool LooksLikeCompareWithOneExplicitProduct(
+    string message,
+    ParsedIntent? intent,
+    CustomerPreferenceProfile? profile)
+        {
+            if (intent?.MentionedProducts == null || profile == null)
+                return false;
+
+            var mentioned = intent.MentionedProducts
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (mentioned.Count != 1)
+                return false;
+
+            var text = NormalizeText(message);
+
+            bool hasCompareSignal =
+                text.Contains("so sanh") ||
+                text.Contains("so voi") ||
+                text.StartsWith("voi ") ||
+                text.Contains(" voi ") ||
+                text.Contains("khac gi") ||
+                text.Contains("hon ") ||
+                text.Contains("tot hon") ||
+                text.Contains("re hon") ||
+                text.Contains("dat hon");
+
+            if (!hasCompareSignal)
+                return false;
+
+            var lastLookup = FirstNonEmpty(
+                profile.LastResolvedProductName,
+                profile.LastLookupProductName);
+
+            if (string.IsNullOrWhiteSpace(lastLookup))
+                return false;
+
+            return !string.Equals(
+                NormalizeText(lastLookup),
+                NormalizeText(mentioned[0]),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        private static string? FirstNonEmpty(params string?[] values)
+        {
+            return values.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+        }
+        private static bool LooksLikeRecommendationRefinementText(string message)
+        {
+            var text = NormalizeText(message);
+
+            return text.Contains("re hon") ||
+                   text.Contains("mem hon") ||
+                   text.Contains("gia thap hon") ||
+                   text.Contains("thap hon") ||
+                   text.Contains("tiet kiem xang") ||
+                   text.Contains("it hao xang") ||
+                   text.Contains("khong thich") ||
+                   text.Contains("khong lay") ||
+                   text.Contains("bo honda") ||
+                   text.Contains("loai honda") ||
+                   text.Contains("hang khac") ||
+                   text.Contains("xe khac") ||
+                   text.Contains("mau khac") ||
+                   text.Contains("con khac") ||
+                   text.Contains("may khoe") ||
+                   text.Contains("may manh") ||
+                   text.Contains("boc hon") ||
+                   text.Contains("di xa") ||
+                   text.Contains("loai xe yeu") ||
+                   text.Contains("bo xe yeu");
+        }
+        private static bool LooksLikeRecommendationDecisionQuestion(string message)
+        {
+            var text = NormalizeText(message);
+
+            return text.Contains("dang mua") ||
+                   text.Contains("dang mua nhat") ||
+                   text.Contains("nen chon") ||
+                   text.Contains("nen mua") ||
+                   text.Contains("phu hop nhat") ||
+                   text.Contains("chon giup") ||
+                   text.Contains("chon 1") ||
+                   text.Contains("chon mot") ||
+                   text.Contains("chot 1") ||
+                   text.Contains("chot mot") ||
+                   text.Contains("xe nao tot nhat") ||
+                   text.Contains("xe nao on nhat") ||
+                   text.Contains("mau nao tot nhat");
         }
     }
     }

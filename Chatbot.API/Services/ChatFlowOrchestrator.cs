@@ -710,7 +710,9 @@ namespace Chatbot.API.Services
             //     mergedProfile,
             //     finalRouting);
 
-            if (!IsTerminalCatalogIntent(parsedIntent) && IsPolicyOrServiceIntent(effectiveIntent))
+            if (!IsTerminalCatalogIntent(parsedIntent) &&
+                !LooksLikeOrderReferenceFollowUp(normalizedMessage) &&
+                IsPolicyOrServiceIntent(effectiveIntent))
             {
                 finalRouting.FlowType = ChatFlowType.RagPolicy;
                 finalRouting.ShouldUseDeterministicFlow = true;
@@ -814,13 +816,16 @@ namespace Chatbot.API.Services
                 var examples = string.Equals(brand, "Yamaha", StringComparison.OrdinalIgnoreCase)
                     ? "Yamaha Freego, Yamaha Grande, Yamaha Latte hoặc Yamaha Jupiter"
                     : "Vision, Latte, Freego hoặc Air Blade";
+                var unknownCompareTarget = ExtractUnknownCompareTarget(context.NormalizedMessage, firstProduct);
 
                 return new ChatResponse
                 {
                     Success = true,
                     UsedAI = false,
                     ConversationId = context.ConversationId,
-                    Reply = !string.IsNullOrWhiteSpace(firstProduct)
+                    Reply = !string.IsNullOrWhiteSpace(firstProduct) && !string.IsNullOrWhiteSpace(unknownCompareTarget)
+                        ? $"Mình tìm được **{firstProduct}**, nhưng chưa tìm thấy mẫu **{unknownCompareTarget}** trong dữ liệu shop nên chưa thể so sánh chính xác. Bạn nhập lại tên mẫu xe đó hoặc chọn một mẫu khác như: {examples}."
+                        : !string.IsNullOrWhiteSpace(firstProduct)
                         ? $"Bạn đang muốn so sánh **{firstProduct}**. Bạn muốn so với mẫu {brandText} nào cụ thể? Ví dụ: {examples}."
                         : $"Bạn muốn so sánh với mẫu {brandText} nào cụ thể? Ví dụ: {examples}."
                 };
@@ -875,6 +880,17 @@ namespace Chatbot.API.Services
             if (!context.FinalRouting.ShouldUseAiFallback)
                 return null;
 
+            if (LooksLikeUnsupportedDataQuestion(context.NormalizedMessage))
+            {
+                return new ChatResponse
+                {
+                    Success = true,
+                    UsedAI = false,
+                    ConversationId = context.ConversationId,
+                    Reply = BuildUnsupportedScopeReply()
+                };
+            }
+
             try
             {
                 var aiResponse = await _openAIService.AskAsync(new AIRequestContext
@@ -905,6 +921,32 @@ namespace Chatbot.API.Services
             }
 
             return null;
+        }
+        private static string BuildUnsupportedScopeReply()
+        {
+            return "Phần này hiện mình chưa được huấn luyện/chưa có dữ liệu để trả lời chính xác. Bạn có thể hỏi về giá xe, tồn kho, tư vấn xe, so sánh xe, bảo hành, trả góp hoặc gặp nhân viên để được hỗ trợ.";
+        }
+
+        private static bool LooksLikeUnsupportedDataQuestion(string message)
+        {
+            var text = NormalizeText(message);
+
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            return text.Contains("tu lai") ||
+                   text.Contains("xe tu hanh") ||
+                   text.Contains("autopilot") ||
+                   text.Contains("chong trom ai") ||
+                   text.Contains("ai chong trom") ||
+                   text.Contains("tri tue nhan tao") ||
+                   text.Contains("chi nhanh o nhat") ||
+                   text.Contains("chi nhanh tai nhat") ||
+                   text.Contains("showroom o nhat") ||
+                   text.Contains("showroom tai nhat") ||
+                   text.Contains("bao hiem than vo") ||
+                   text.Contains("bao hiem nhu o to") ||
+                   text.Contains("bao hiem nhu oto");
         }
         private async Task<ChatResponse> HandleFastPolicyAsync(ChatOrchestrationContext context)
         {
@@ -986,7 +1028,7 @@ namespace Chatbot.API.Services
                     Success = true,
                     UsedAI = false,
                     ConversationId = context.ConversationId,
-                    Reply = "Mình chưa tìm thấy thông tin chính sách phù hợp trong dữ liệu hiện tại. Bạn có thể bấm **Gặp nhân viên** để được hỗ trợ chính xác hơn nhé."
+                    Reply = "Phần này hiện mình chưa có dữ liệu để trả lời chính xác. Bạn có thể bấm **Gặp nhân viên** để được hỗ trợ chính xác hơn nhé."
                 };
             }
             return new ChatResponse
@@ -1399,7 +1441,8 @@ namespace Chatbot.API.Services
                 return await HandleRagPolicyAsync(context);
             }
 
-            if (HumanSupportHelper.LooksLikeHumanSupportOrAfterSalesRequest(context.NormalizedMessage) &&
+            if (!string.Equals(flowType, ChatFlowType.OrderLookup, StringComparison.OrdinalIgnoreCase) &&
+                HumanSupportHelper.LooksLikeHumanSupportOrAfterSalesRequest(context.NormalizedMessage) &&
                 !LooksLikeInformationalPolicyQuestion(context.NormalizedMessage))
             {
                 return new ChatResponse
@@ -1418,7 +1461,18 @@ namespace Chatbot.API.Services
                     Success = true,
                     UsedAI = false,
                     ConversationId = context.ConversationId,
-                    Reply = "Mình hiện chỉ hỗ trợ về xe máy, sản phẩm trong hệ thống và tra cứu đơn hàng. Bạn cứ hỏi mình về mẫu xe, giá, còn hàng hay tư vấn chọn xe nhé."
+                    Reply = BuildUnsupportedScopeReply()
+                };
+            }
+
+            if (LooksLikeUnsupportedDataQuestion(context.NormalizedMessage))
+            {
+                return new ChatResponse
+                {
+                    Success = true,
+                    UsedAI = false,
+                    ConversationId = context.ConversationId,
+                    Reply = BuildUnsupportedScopeReply()
                 };
             }
 
@@ -3892,6 +3946,41 @@ turnContext.Reason,
 
             return text;
         }
+
+        private static string? ExtractUnknownCompareTarget(string? message, string? knownProduct)
+        {
+            var text = NormalizeText(message);
+            if (string.IsNullOrWhiteSpace(text))
+                return null;
+
+            var match = Regex.Match(
+                text,
+                @"\b(?:voi|va)\s+(?:xe\s+|mau\s+|con\s+)?(?<target>[a-z0-9][a-z0-9\s]{1,40})$",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            if (!match.Success)
+                return null;
+
+            var candidate = Regex.Replace(
+                match.Groups["target"].Value,
+                @"\b(gia|bao nhieu|con hang|khong|thi sao)\b",
+                " ",
+                RegexOptions.IgnoreCase);
+
+            candidate = Regex.Replace(candidate, @"\s+", " ").Trim();
+            if (string.IsNullOrWhiteSpace(candidate))
+                return null;
+
+            var normalizedKnown = NormalizeText(knownProduct);
+            if (!string.IsNullOrWhiteSpace(normalizedKnown) &&
+                (normalizedKnown.Contains(candidate, StringComparison.OrdinalIgnoreCase) ||
+                 candidate.Contains(normalizedKnown, StringComparison.OrdinalIgnoreCase)))
+            {
+                return null;
+            }
+
+            return candidate;
+        }
       
         private static bool IsFreshRecommendationRequest(string message, ParsedIntent intent)
         {
@@ -4514,9 +4603,32 @@ turnContext.Reason,
     string.Equals(effectiveIntent.RouteFlow, ChatFlowType.ProductLookup, StringComparison.OrdinalIgnoreCase) ||
     string.Equals(effectiveIntent.FollowUpType, "lookup_followup", StringComparison.OrdinalIgnoreCase) ||
     string.Equals(effectiveIntent.LookupTargetType, "product", StringComparison.OrdinalIgnoreCase);
+
+            if ((mergedProfile?.LastResolvedOrderId.HasValue == true ||
+                 string.Equals(mergedProfile?.ActiveFlow, ChatFlowType.OrderLookup, StringComparison.OrdinalIgnoreCase)) &&
+                LooksLikeOrderReferenceFollowUp(normalizedMessage))
+            {
+                finalRouting.FlowType = ChatFlowType.OrderLookup;
+                finalRouting.ShouldUseDeterministicFlow = true;
+                finalRouting.ShouldUseAiFallback = false;
+                finalRouting.ShouldUseRag = false;
+                finalRouting.Reason = "Order follow-up overrides product lookup bias";
+                return finalRouting;
+            }
+
             bool isSoftRecommendationRefinement =
     string.Equals(effectiveIntent.FollowUpType, "soft_preference", StringComparison.OrdinalIgnoreCase) ||
     LooksLikeSoftPreferenceRefinement(normalizedMessage);
+
+            if (isProductLookupFollowUp && LooksLikeExplicitProductLookupOverride(normalizedMessage))
+            {
+                finalRouting.FlowType = ChatFlowType.ProductLookup;
+                finalRouting.ShouldUseDeterministicFlow = true;
+                finalRouting.ShouldUseAiFallback = false;
+                finalRouting.ShouldUseRag = false;
+                finalRouting.Reason = "Explicit product lookup overrides recommendation bias";
+                return finalRouting;
+            }
 
             if (isSoftRecommendationRefinement &&
                 mergedProfile?.HasActiveRecommendationContext == true &&
@@ -4651,6 +4763,55 @@ turnContext.Reason,
             }
 
             return finalRouting;
+        }
+
+        private static bool LooksLikeOrderReferenceFollowUp(string message)
+        {
+            var text = NormalizeText(message);
+
+            return text.Contains("don nay") ||
+                   text.Contains("don do") ||
+                   text.Contains("ma nay") ||
+                   text.Contains("ma do") ||
+                   text.Contains("giao chua") ||
+                   text.Contains("dang giao chua") ||
+                   text.Contains("trang thai sao") ||
+                   text.Contains("tinh trang sao") ||
+                   text.Contains("thanh toan chua") ||
+                   text.Contains("da thanh toan") ||
+                   text.Contains("tra tien chua");
+        }
+
+        private static bool LooksLikeExplicitProductLookupOverride(string message)
+        {
+            var text = NormalizeText(message);
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            bool hasLookupCue =
+                Regex.IsMatch(text, @"\b(cho\s+xem|xem|gia\s+xe|gia|con\s+hang|ton\s+kho)\b", RegexOptions.IgnoreCase) ||
+                Regex.IsMatch(text, @"\b.+\s+(?:con\s+hang|con|co)\s+(?:khong|ko|k)\b", RegexOptions.IgnoreCase);
+
+            if (!hasLookupCue)
+                return false;
+
+            var candidate = Regex.Replace(
+                text,
+                @"\b(cho\s+xem|xem\s+thu|xem|gia\s+xe|gia|bao\s+nhieu|con\s+hang|ton\s+kho|co\s+khong|con\s+khong|xe|mau|con)\b",
+                " ",
+                RegexOptions.IgnoreCase);
+
+            candidate = Regex.Replace(candidate, @"\b(khong|ko|k)\b\s*$", " ", RegexOptions.IgnoreCase);
+            candidate = Regex.Replace(candidate, @"\s+", " ").Trim();
+
+            if (string.IsNullOrWhiteSpace(candidate))
+                return false;
+
+            var tokens = candidate.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length < 2)
+                return false;
+
+            return MessageHasExplicitBrand(candidate) || tokens.Any(t => t.Any(char.IsDigit));
         }
         private static bool ShouldUseContextualClassifier(
             string message,

@@ -100,6 +100,24 @@ namespace Chatbot.API.Services
                 return result;
             }
 
+            if (normalizedText.StartsWith("xe ") &&
+                (normalizedText.Contains("tiet kiem xang") ||
+                 normalizedText.Contains("cop rong") ||
+                 normalizedText.Contains("de di") ||
+                 normalizedText.Contains("de chong chan")))
+            {
+                intent.IntentType = "recommend";
+                intent.RouteFlow = ChatFlowType.Recommendation;
+                intent.IsOpenRecommendation = true;
+
+                result.FlowType = ChatFlowType.Recommendation;
+                result.ShouldUseDeterministicFlow = true;
+                result.ShouldUseRag = true;
+                result.ShouldUseAiFallback = false;
+                result.Reason = "Standalone recommendation preference detected";
+                return result;
+            }
+
             if (intent.IsDirectCompare)
             {
                 result.FlowType = ChatFlowType.Compare;
@@ -375,6 +393,11 @@ namespace Chatbot.API.Services
                 text.Contains("gia") ||
                 text.Contains("con hang") ||
                 text.Contains("ton kho") ||
+                text.Contains("hop nu") ||
+                text.Contains("hop voi nu") ||
+                text.Contains("phu hop voi nu") ||
+                text.Contains("phu hop cho nu") ||
+                text.Contains("cho nu khong") ||
                 text.Contains("bao nhieu");
 
             return hasReference && asksLookup;

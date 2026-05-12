@@ -54,6 +54,17 @@ namespace Chatbot.API.Services
                 return null;
             }
 
+            if (LooksLikeVagueProductReference(normalizedMessage) && sourceNames.Count > 1)
+            {
+                return new ChatResponse
+                {
+                    Success = true,
+                    ConversationId = conversationId,
+                    UsedAI = false,
+                    Reply = BuildAmbiguousProductReferenceReply(sourceNames)
+                };
+            }
+
             var allowedNames = sourceNames
                 .Where(x => !string.IsNullOrWhiteSpace(x))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -713,6 +724,33 @@ namespace Chatbot.API.Services
                 .Where(x => !string.IsNullOrWhiteSpace(x))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
+        }
+
+        private static bool LooksLikeVagueProductReference(string message)
+        {
+            var text = NormalizeText(message);
+            return text.Contains("xe nay") ||
+                   text.Contains("mau nay") ||
+                   text.Contains("con nay") ||
+                   text.Contains("chiec nay") ||
+                   text.Contains("cai nay");
+        }
+
+        private static string BuildAmbiguousProductReferenceReply(IReadOnlyList<string> sourceNames)
+        {
+            var names = sourceNames
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(3)
+                .ToList();
+
+            if (names.Count == 0)
+                return "Bạn đang muốn hỏi mẫu nào trong danh sách vừa gợi ý? Bạn nhắc lại tên xe giúp mình nhé.";
+
+            if (names.Count == 1)
+                return $"Bạn đang muốn hỏi **{names[0]}** đúng không? Bạn có thể hỏi giá, tồn kho hoặc chi tiết mẫu này nhé.";
+
+            return $"Bạn đang muốn hỏi {string.Join(" hay ", names.Select(x => $"**{x}**"))}? Bạn nói rõ tên mẫu để mình trả lời chính xác hơn nhé.";
         }
         private static bool IsSameCategory(string? actualCategory, string requestedCategory)
         {

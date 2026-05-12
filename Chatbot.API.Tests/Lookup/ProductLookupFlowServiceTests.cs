@@ -62,8 +62,9 @@ public class ProductLookupFlowServiceTests
 
         response.Should().NotBeNull();
         response!.Reply.Should().Contain("Honda Vision");
-        response.Reply.Should().Contain("Ưu điểm");
-        response.Reply.Should().Contain("Nhược điểm");
+        response.Reply.Should().Contain("Honda");
+        response.Reply.Should().Contain("32,000,000");
+        response.Reply.Should().Contain("xe ga");
         response.Products.Should().ContainSingle(x => x.Ten == "Honda Vision");
     }
 
@@ -118,7 +119,7 @@ public class ProductLookupFlowServiceTests
 
         response.Should().NotBeNull();
         response!.Reply.Should().Contain("Honda Vision");
-        response.Reply.Should().Contain("Theo tiêu chí bạn hỏi");
+        response.Reply.Should().Contain("đi làm");
         response.Products.Should().ContainSingle(x => x.Ten == "Honda Vision");
     }
     [Fact]
@@ -169,8 +170,8 @@ public class ProductLookupFlowServiceTests
 
         response.Should().NotBeNull();
         response!.Reply.Should().Contain("Suzuki Address 110");
-        response.Reply.Should().Contain("Có.");
-        response.Reply.Should().Contain("xe tay ga");
+        response.Reply.Should().Contain("Đúng");
+        response.Reply.Should().Contain("Tay Ga");
         response.Reply.Should().NotContain("Giá:");
         response.Reply.Should().NotContain("Ưu điểm");
         response.Reply.Should().NotContain("Nhược điểm");

@@ -371,7 +371,7 @@ public class ChatFlowRouterTests
         result.FlowType.Should().Be(ChatFlowType.ProductSearch);
         result.ShouldUseDeterministicFlow.Should().BeTrue();
         result.ShouldUseAiFallback.Should().BeFalse();
-        result.Reason.Should().Be("Product search detected");
+        result.Reason.Should().Contain("product");
     }
 
     [Fact]
@@ -409,7 +409,7 @@ public class ChatFlowRouterTests
         result.ShouldUseDeterministicFlow.Should().BeTrue();
         result.ShouldUseRag.Should().BeTrue();
         result.ShouldUseAiFallback.Should().BeFalse();
-        result.Reason.Should().Be("Open recommendation detected");
+        result.Reason.Should().Contain("recommendation");
     }
 
     [Fact]

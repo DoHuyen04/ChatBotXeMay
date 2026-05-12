@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -335,6 +335,21 @@ namespace Chatbot.API.Services
 
         private static void ParseOutOfScope(string text, ParsedIntent result)
         {
+            if (ContainsAny(text,
+                    "don nay",
+                    "don do",
+                    "ma nay",
+                    "ma do",
+                    "don hang",
+                    "ma don",
+                    "thanh toan chua",
+                    "da thanh toan",
+                    "giao chua",
+                    "trang thai"))
+            {
+                return;
+            }
+
             if (ContainsAny(text,
     "vespa",
     "primavera",
@@ -840,6 +855,39 @@ namespace Chatbot.API.Services
                 return;
             }
 
+            if (LooksLikeSemanticRecommendationPhrase(text, result))
+            {
+                result.IntentType = "recommend";
+                result.RouteFlow = ChatFlowType.Recommendation;
+                result.IsOpenRecommendation = true;
+                result.IsFollowUp = false;
+                result.IsProductSearch = false;
+                result.IsDirectProductLookup = false;
+                result.LookupField = null;
+                result.LookupTargetType = null;
+                result.HasFreshConsultationSignal = true;
+                return;
+            }
+
+            if (text.StartsWith("xe ") &&
+                (result.WantsFuelSaving ||
+                 result.WantsLargeStorage ||
+                 result.WantsEasyControl ||
+                 result.NeedsLowSeat ||
+                 result.RequestedStyles.Any() ||
+                 text.Contains("tiet kiem xang") ||
+                 text.Contains("cop rong") ||
+                 text.Contains("de di") ||
+                 text.Contains("de chong chan")))
+            {
+                result.IntentType = "recommend";
+                result.RouteFlow = ChatFlowType.Recommendation;
+                result.IsOpenRecommendation = true;
+                result.IsFollowUp = false;
+                result.HasFreshConsultationSignal = true;
+                return;
+            }
+
             if (IsExplicitCompareIntent(text, result.MentionedProducts.Count, result.ComparisonFeature) ||
     LooksLikeImplicitCompareBetweenProducts(text, result))
             {
@@ -1108,9 +1156,6 @@ namespace Chatbot.API.Services
             if (string.IsNullOrWhiteSpace(text))
                 return;
 
-            if (LooksLikeProductRecommendationOrSearch(text, result))
-                return;
-
             var slot = InferPolicySlot(text);
             var hasKnowledgeQuestion =
      !string.IsNullOrWhiteSpace(slot) ||
@@ -1137,7 +1182,10 @@ namespace Chatbot.API.Services
             result.PolicySlot = slot;
             result.IsProductSearch = false;
             result.IsOpenRecommendation = false;
+            result.IsDirectProductLookup = false;
             result.IsFollowUp = false;
+            result.LookupField = null;
+            result.LookupTargetType = null;
             result.HasFreshConsultationSignal = false;
             result.HasExpandRecommendationSignal = false;
             result.HasNarrowRefinementSignal = false;
@@ -1923,34 +1971,26 @@ namespace Chatbot.API.Services
         }
         private static void ParseExcludedBrand(string text, ParsedIntent result)
         {
-
             if (text.Contains("co phai") || text.Contains("phai khong"))
                 return;
 
-            if (!HasNegativePreferenceSignal(text))
+            var hasNegativePreference = HasNegativePreferenceSignal(text);
+            var hasNegativeBrandScope = KnownBrands.Any(brand =>
+                BrandInNegativeScope(text, Normalize(brand)));
+            var hasAlternativeBrandRequest = KnownBrands.Any(brand =>
+                BrandInAlternativeScope(text, Normalize(brand)));
+
+            if (!hasNegativePreference && !hasNegativeBrandScope && !hasAlternativeBrandRequest)
                 return;
-            if (BrandInNegativeScope(text, "honda") || BrandInAlternativeScope(text, "honda") || ContainsAny(text,
-                "khong thich honda",
-                "khong muon honda",
-                "khong honda",
-                "tru honda",
-                "ne honda",
-                "ghet honda",
-                "dung honda",
-                "dung goi y honda",
-                "bo honda",
-                "bo honda di",
-                "khong lay honda",
-                "khong lay honda nua",
-                "loai honda",
-                "loai honda ra"))
+
             foreach (var brand in KnownBrands)
 
             {
                 var normalizedBrand = Normalize(brand);
 
-                if (MentionedAfterNegativeSignal(text, normalizedBrand) ||
-                    Regex.IsMatch(text, $@"\b{Regex.Escape(normalizedBrand)}\b", RegexOptions.IgnoreCase))
+                if (BrandInAlternativeScope(text, normalizedBrand) ||
+                    BrandInNegativeScope(text, normalizedBrand) ||
+                    MentionedAfterNegativeSignal(text, normalizedBrand))
                 {
                     result.ExcludedBrands.Add(brand);
 
@@ -1958,18 +1998,6 @@ namespace Chatbot.API.Services
                         result.Brand = null;
                 }
             }
-
-            if (BrandInNegativeScope(text, "yamaha") || BrandInAlternativeScope(text, "yamaha") || ContainsAny(text, "khong thich yamaha", "khong muon yamaha", "khong yamaha", "tru yamaha", "ne yamaha", "ghet yamaha", "dung yamaha", "dung goi y yamaha", "bo yamaha", "loai yamaha"))
-                result.ExcludedBrands.Add("Yamaha");
-
-            if (BrandInNegativeScope(text, "suzuki") || BrandInAlternativeScope(text, "suzuki") || ContainsAny(text, "khong thich suzuki", "khong muon suzuki", "khong suzuki", "tru suzuki", "ne suzuki", "ghet suzuki", "dung suzuki", "dung goi y suzuki", "bo suzuki", "loai suzuki"))
-                result.ExcludedBrands.Add("Suzuki");
-
-            if (BrandInNegativeScope(text, "sym") || BrandInAlternativeScope(text, "sym") || ContainsAny(text, "khong thich sym", "khong muon sym", "khong sym", "tru sym", "ne sym", "ghet sym", "dung sym", "dung goi y sym", "bo sym", "loai sym"))
-                result.ExcludedBrands.Add("SYM");
-
-            if (BrandInNegativeScope(text, "piaggio") || BrandInAlternativeScope(text, "piaggio") || ContainsAny(text, "khong thich piaggio", "khong muon piaggio", "khong piaggio", "tru piaggio", "ne piaggio", "ghet piaggio", "dung piaggio", "dung goi y piaggio", "bo piaggio", "loai piaggio"))
-                result.ExcludedBrands.Add("Piaggio");
 
         }
         private static bool IsFollowUpCompareQuestion(string text)
@@ -2878,7 +2906,58 @@ namespace Chatbot.API.Services
                 || Regex.IsMatch(
                     text,
                     $@"\b(tu van|goi y|chon|tim)\s+(xe|mau|con)?\s*khac[^,.!?;]{{0,40}}\b{Regex.Escape(brand)}\b",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+                || Regex.IsMatch(
+                    text,
+                    $@"\bkhac\s+{Regex.Escape(brand)}(\s+(di|nua|xem|thu))?\b",
                     RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
+
+        private static bool LooksLikeSemanticRecommendationPhrase(string text, ParsedIntent result)
+        {
+            if (string.IsNullOrWhiteSpace(text) || result.MentionedProducts.Any())
+                return false;
+
+            bool hasConnector =
+                text.Contains(" nhung ") ||
+                text.Contains(" ma ") ||
+                text.Contains(" uu tien ") ||
+                text.Contains(" muon ") ||
+                text.Contains(" can ") ||
+                text.Contains(" khong thich ") ||
+                text.Contains(" khong muon ");
+
+            bool hasVehicleNeed =
+                !string.IsNullOrWhiteSpace(result.Category) ||
+                !string.IsNullOrWhiteSpace(result.Target) ||
+                result.ForSchool ||
+                result.ForWork ||
+                result.ForCity ||
+                result.ForTour ||
+                result.PriceMin.HasValue ||
+                result.PriceMax.HasValue ||
+                result.TargetPrice.HasValue ||
+                result.WantsFuelSaving ||
+                result.WantsLargeStorage ||
+                result.WantsEasyControl ||
+                result.NeedsLowSeat ||
+                result.RequestedStyles.Any() ||
+                result.ExcludedBrands.Any() ||
+                result.ExcludedCategories.Any() ||
+                ContainsAny(text,
+                    "xe ga",
+                    "xe so",
+                    "con tay",
+                    "may khoe",
+                    "tiet kiem xang",
+                    "di hoc",
+                    "di lam",
+                    "cho nu",
+                    "xe nu",
+                    "hop nu",
+                    "gia re");
+
+            return hasVehicleNeed && (hasConnector || text.StartsWith("xe "));
         }
 
         private static bool MatchesWholeText(string text, params string[] options)
@@ -3322,7 +3401,12 @@ text.Contains("piaggio");
             if (ContainsAny(text, "may khoe", "dong co khoe", "boc khong", "chay khoe", "khoe khong"))
                 return "engine_strength";
             if (ContainsAny(text,
-    "hop voi ai",
+     "hop voi ai",
+    "hop nu",
+    "hop voi nu",
+    "phu hop voi nu",
+    "phu hop cho nu",
+    "cho nu khong",
     "phu hop voi ai",
     "danh cho ai",
     "ai nen mua",
@@ -3399,6 +3483,9 @@ text.Contains("piaggio");
                 );
 
             if (!hasExclude && !hasSoftRefinement && !hasSimpleBudgetFollowUp)
+                return false;
+
+            if (hasExclude && result.HasFreshConsultationSignal)
                 return false;
 
             result.IntentType = "refine";

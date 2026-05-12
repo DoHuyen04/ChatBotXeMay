@@ -58,6 +58,14 @@ namespace Chatbot.API.Services
                 ? request.Phone.Trim()
                 : ExtractPhone(normalizedMessage);
 
+            if (!extractedOrderId.HasValue &&
+                profile.HasPendingOrderLookup &&
+                !string.IsNullOrWhiteSpace(profile.PendingOrderPhone) &&
+                string.IsNullOrWhiteSpace(extractedPhone))
+            {
+                extractedOrderId = ExtractBareOrderId(normalizedMessage);
+            }
+
             var sameOrderReference = IsSameOrderReferenceFollowUp(normalizedMessage);
             var orderStatusFollowUp = IsOrderStatusFollowUp(normalizedMessage);
             var otherOrderReference = IsOtherOrderReferenceFollowUp(normalizedMessage);
@@ -71,26 +79,6 @@ namespace Chatbot.API.Services
                 phone ??= profile.LastResolvedOrderPhone ?? profile.PendingOrderPhone;
             }
 
-            string? reusedPhoneNotice = null;
-
-            if (extractedOrderId.HasValue)
-            {
-                var rememberedPhone = profile.LastResolvedOrderPhone ?? profile.PendingOrderPhone;
-
-                if (!string.IsNullOrWhiteSpace(rememberedPhone))
-                {
-                    phone = rememberedPhone;
-
-                    // 👉 Che bớt số điện thoại (ẩn cho đẹp + bảo mật)
-                    var maskedPhone = rememberedPhone.Length >= 4
-                        ? rememberedPhone.Substring(0, 4) + "xxxx"
-                        : rememberedPhone;
-
-                    reusedPhoneNotice =
-                        $"Mình đang dùng số điện thoại {maskedPhone} từ lần tra trước để kiểm tra đơn DH{extractedOrderId.Value:D3}.\n" +
-                        $"Nếu không đúng, bạn có thể gửi lại số điện thoại nhé.\n\n";
-                }
-            }
             // Nếu đang pending thì chỉ lấy Pending, KHÔNG tự lấy LastResolvedOrderId.
             // Đây là chỗ sửa quan trọng để tránh bot trả nhầm đơn cũ.
             if (profile.HasPendingOrderLookup)
@@ -171,7 +159,7 @@ namespace Chatbot.API.Services
                     Success = true,
                     UsedAI = false,
                     ConversationId = conversationId,
-                    Reply = $"Mình đã nhận được mã đơn DH{orderId.Value:D3}. Bạn vui lòng gửi thêm số điện thoại dùng khi đặt hàng để mình kiểm tra nhé."
+                    Reply = "Bạn vui lòng nhập số điện thoại đặt hàng để mình xác minh đơn hàng nhé."
                 };
             }
 
@@ -200,7 +188,7 @@ namespace Chatbot.API.Services
                     UsedAI = false,
                     UsedTool = ToolNames.LookupOrder,
                     ConversationId = conversationId,
-                    Reply = $"Mình chưa tìm thấy đơn hàng DH{orderId.Value:D3} với số điện thoại {phone}. Bạn vui lòng kiểm tra lại thông tin giúp mình nhé."
+                    Reply = "Mình không tìm thấy đơn hàng khớp với mã đơn và số điện thoại trong tài khoản của bạn. Bạn kiểm tra lại giúp mình nhé."
                 };
             }
 
@@ -248,6 +236,12 @@ namespace Chatbot.API.Services
     $"Trạng thái cọc của đơn {order.MaDH}: {trangThaiCoc ?? "Chưa có thông tin"}.");
                 }
 
+                if (normalized.Contains("thanh toan") || normalized.Contains("tra tien") || normalized.Contains("da tra"))
+                {
+                    return await SimpleReplyAsync(conversationId, orderId.Value, phone,
+                        $"Thanh toán của đơn {order.MaDH}: {trangThaiCoc ?? "Chưa có thông tin"}.");
+                }
+
                 if (normalized.Contains("huy"))
                 {
                     return await SimpleReplyAsync(conversationId, orderId.Value, phone,
@@ -256,16 +250,15 @@ namespace Chatbot.API.Services
             }
 
             var reply =
-     $"Đơn hàng {order.MaDH} hiện ở trạng thái: {trangThaiDon}. " +
-     $"Tổng tiền: {order.TongTien:N0} VNĐ. " +
-     $"Người nhận: {order.NguoiNhan ?? "Chưa có thông tin"}. ";
+     $"Đơn hàng #{order.MaDH} của bạn hiện đang ở trạng thái: {trangThaiDon}.\n" +
+     $"- Ngày đặt: {order.NgayDH:dd/MM/yyyy}\n" +
+     $"- Tổng tiền: {order.TongTien:N0} VNĐ\n" +
+     $"- Người nhận: {order.NguoiNhan ?? "Chưa có thông tin"}\n" +
+     $"- Thanh toán: {trangThaiCoc ?? "Chưa có thông tin"}\n" +
+     $"- Giao hàng: {trangThaiDon}\n";
 
-            if (!string.IsNullOrWhiteSpace(trangThaiCoc))
-            {
-                reply += $"Trạng thái cọc: {trangThaiCoc}. ";
-            }
-
-            reply += $"Sản phẩm: {itemText}.";
+            reply += $"- Sản phẩm: {itemText}\n\n";
+            reply += "Bạn có thể hỏi tiếp: 'đơn này giao chưa' hoặc 'đơn này thanh toán chưa'.";
 
             await _conversationPreferenceService.SaveResolvedOrderContextAsync(
                 conversationId,
@@ -280,7 +273,7 @@ namespace Chatbot.API.Services
                 UsedAI = false,
                 UsedTool = ToolNames.LookupOrder,
                 ConversationId = conversationId,
-                Reply = (reusedPhoneNotice ?? "") + reply
+                Reply = reply
             };
         }
         private async Task SetPendingOrderLookupAsync(string conversationId, int? orderId, string? phone)
@@ -308,6 +301,10 @@ namespace Chatbot.API.Services
                    text.Contains("don toi dau roi") ||
                    text.Contains("trang thai sao") ||
                    text.Contains("tinh trang sao") ||
+                   text.Contains("thanh toan chua") ||
+                   text.Contains("da thanh toan") ||
+                   text.Contains("tra tien chua") ||
+                   text.Contains("da tra tien") ||
                    text.Contains("huy chua") ||
                    text.Contains("da huy chua") ||
                    text.Contains("hoan tat chua") ||
@@ -399,6 +396,22 @@ namespace Chatbot.API.Services
             }
 
             return null;
+        }
+
+        private static int? ExtractBareOrderId(string message)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+                return null;
+
+            var normalized = NormalizeText(message);
+            var match = Regex.Match(normalized, @"^\s*(?:dh\s*)?0*(\d{1,9})\s*$", RegexOptions.IgnoreCase);
+            if (!match.Success)
+                return null;
+
+            if (Regex.IsMatch(normalized, @"^0\d{8,9}$"))
+                return null;
+
+            return int.TryParse(match.Groups[1].Value, out var id) ? id : null;
         }
 
         private static string? ExtractPhone(string message)
