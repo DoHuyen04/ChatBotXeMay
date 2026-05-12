@@ -59,9 +59,8 @@ namespace Chatbot.API.Services
                 : ExtractPhone(normalizedMessage);
 
             if (!extractedOrderId.HasValue &&
-                profile.HasPendingOrderLookup &&
-                !string.IsNullOrWhiteSpace(profile.PendingOrderPhone) &&
-                string.IsNullOrWhiteSpace(extractedPhone))
+     profile.HasPendingOrderLookup &&
+     string.IsNullOrWhiteSpace(extractedPhone))
             {
                 extractedOrderId = ExtractBareOrderId(normalizedMessage);
             }
@@ -111,7 +110,7 @@ namespace Chatbot.API.Services
                         Success = true,
                         UsedAI = false,
                         ConversationId = conversationId,
-                        Reply = $"Mình đang nhớ số điện thoại {rememberedPhone} từ lần tra trước. Nếu bạn muốn xem đơn khác, bạn gửi thêm mã đơn hàng mới giúp mình nhé, ví dụ: DH002."
+                        Reply = $"Mình đang nhớ số điện thoại {rememberedPhone} từ lần tra trước. Nếu bạn muốn xem đơn khác, bạn gửi thêm mã đơn hàng mới đang hiển thị trên trang Tra cứu đơn hàng nhé, ví dụ: #1041 hoặc 1041."
                     };
                 }
 
@@ -120,7 +119,7 @@ namespace Chatbot.API.Services
                     Success = true,
                     UsedAI = false,
                     ConversationId = conversationId,
-                    Reply = "Nếu bạn muốn xem đơn khác, bạn gửi giúp mình mã đơn hàng mới nhé, ví dụ: DH002 hoặc mã đơn kèm số điện thoại đặt hàng."
+                    Reply = "Nếu bạn muốn xem đơn khác, bạn gửi giúp mình mã đơn hàng đang hiển thị trên trang Tra cứu đơn hàng nhé, ví dụ: #1041 hoặc 1041 kèm số điện thoại đặt hàng."
                 };
             }
 
@@ -146,7 +145,7 @@ namespace Chatbot.API.Services
                     Success = true,
                     UsedAI = false,
                     ConversationId = conversationId,
-                    Reply = "Mình đã nhận được số điện thoại. Bạn vui lòng cung cấp thêm mã đơn hàng để mình tra cứu chính xác nhé."
+                    Reply = "Mình đã nhận được số điện thoại. Bạn vui lòng cung cấp thêm mã đơn hàng đang hiển thị trên trang Tra cứu đơn hàng, ví dụ: #1041 hoặc 1041."
                 };
             }
 
@@ -159,7 +158,7 @@ namespace Chatbot.API.Services
                     Success = true,
                     UsedAI = false,
                     ConversationId = conversationId,
-                    Reply = "Bạn vui lòng nhập số điện thoại đặt hàng để mình xác minh đơn hàng nhé."
+                    Reply = $"Mình đã nhận được mã đơn #{orderId.Value}. Bạn vui lòng nhập số điện thoại đặt hàng để mình xác minh đơn hàng nhé."
                 };
             }
 
@@ -172,7 +171,7 @@ namespace Chatbot.API.Services
                     Success = true,
                     UsedAI = false,
                     ConversationId = conversationId,
-                    Reply = $"Mình đã nhận được mã đơn DH{orderId.Value:D3}, nhưng số điện thoại \"{phone}\" chưa hợp lệ. Bạn vui lòng gửi số điện thoại 10 chữ số dùng khi đặt hàng để mình kiểm tra nhé."
+                    Reply = $"Mình đã nhận được mã đơn #{orderId.Value}, nhưng số điện thoại \"{phone}\" chưa hợp lệ. Bạn vui lòng gửi số điện thoại 10 chữ số dùng khi đặt hàng để mình kiểm tra nhé."
                 };
             }
 
@@ -188,7 +187,7 @@ namespace Chatbot.API.Services
                     UsedAI = false,
                     UsedTool = ToolNames.LookupOrder,
                     ConversationId = conversationId,
-                    Reply = "Mình không tìm thấy đơn hàng khớp với mã đơn và số điện thoại trong tài khoản của bạn. Bạn kiểm tra lại giúp mình nhé."
+                    Reply = $"Mình chưa tìm thấy đơn hàng #{orderId.Value} khớp với số điện thoại {phone} trong tài khoản của bạn. Bạn kiểm tra lại mã đơn trên trang Tra cứu đơn hàng và số điện thoại đặt hàng giúp mình nhé."
                 };
             }
 
@@ -209,7 +208,7 @@ namespace Chatbot.API.Services
                 {
                     if (trangThaiDon == "Đang giao")
                     {
-                        return await SimpleReplyAsync(conversationId, orderId.Value, phone, $"Đơn {order.MaDH} đang được giao bạn nhé.");
+                        return await SimpleReplyAsync(conversationId, orderId.Value, phone, $"Đơn  #{orderId.Value} đang được giao bạn nhé.");
                     }
                     else if (trangThaiDon == "Hoàn tất")
                     {
@@ -373,8 +372,9 @@ namespace Chatbot.API.Services
                 return null;
 
             var patterns = new[]
-            {
-        @"\bDH\s*[-#]?\s*0*(\d{1,9})\b",
+ {
+    @"#\s*0*(\d{1,9})\b",
+    @"\bDH\s*[-#]?\s*0*(\d{1,9})\b",
 
         @"mã\s*đơn\s*(?:hàng)?\s*(?:số|so)?\s*[:#]?\s*(?:DH\s*[-#]?\s*)?0*(\d{1,9})",
         @"ma\s*don\s*(?:hang)?\s*(?:so)?\s*[:#]?\s*(?:DH\s*[-#]?\s*)?0*(\d{1,9})",

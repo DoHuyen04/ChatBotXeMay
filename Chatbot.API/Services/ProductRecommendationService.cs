@@ -206,7 +206,37 @@ namespace Chatbot.API.Services
                     intent.ComparisonFeature = profile.LastComparisonFeature;
                 }
             }
+            var msg = Normalize(normalizedMessage);
 
+            bool isRelativeCheaperRequest =
+                ContainsAny(msg, "re hon", "mem hon", "gia thap hon", "tiet kiem hon");
+
+            bool isRelativeMoreExpensiveRequest =
+                ContainsAny(msg, "dat hon", "cao hon", "gia cao hon", "nhinh hon", "nang cap hon");
+
+            if (isRelativeCheaperRequest || isRelativeMoreExpensiveRequest)
+            {
+                var previousProductsInCandidates = filteredProducts
+                    .Where(p => !string.IsNullOrWhiteSpace(p.Ten) &&
+                                previousNames.Contains(p.Ten.Trim()))
+                    .ToList();
+
+                decimal? anchor = null;
+
+                if (previousProductsInCandidates.Count > 0)
+                {
+                    anchor = isRelativeCheaperRequest
+                        ? previousProductsInCandidates.Min(x => x.Gia)
+                        : previousProductsInCandidates.Max(x => x.Gia);
+                }
+
+                if (anchor.HasValue)
+                {
+                    filteredProducts = isRelativeCheaperRequest
+                        ? filteredProducts.Where(p => p.Gia < anchor.Value).ToList()
+                        : filteredProducts.Where(p => p.Gia > anchor.Value).ToList();
+                }
+            }
             var rankedCandidates = filteredProducts
                 .Select(p =>
                 {

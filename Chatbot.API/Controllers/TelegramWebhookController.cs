@@ -670,17 +670,48 @@ namespace Chatbot.API.Controllers
         }
 
         private static List<ChatProductCard> BuildVisibleProductCards(
-            IReadOnlyCollection<ChatProductCard>? products,
-            string? reply)
+    IReadOnlyCollection<ChatProductCard>? products,
+    string? reply)
         {
             if (products == null || products.Count == 0)
             {
                 return new List<ChatProductCard>();
             }
 
-            return ChatProductCardMapper.FilterMentionedCardsInReply(products, reply, 5);
-        }
+            var mentionedCards = ChatProductCardMapper.FilterMentionedCardsInReply(products, reply, 5);
 
+            if (mentionedCards.Count > 0)
+            {
+                return mentionedCards;
+            }
+
+            if (LooksLikeGenericProductListReply(reply))
+            {
+                return products
+                    .Where(x => x != null)
+                    .DistinctBy(x => x.Id > 0
+                        ? $"id:{x.Id}"
+                        : $"name:{x.Ten.Trim().ToUpperInvariant()}")
+                    .Take(5)
+                    .ToList();
+            }
+
+            return new List<ChatProductCard>();
+        }
+        private static bool LooksLikeGenericProductListReply(string? reply)
+        {
+            if (string.IsNullOrWhiteSpace(reply))
+            {
+                return false;
+            }
+
+            var normalized = NormalizeForIntent(reply);
+
+            return normalized.Contains("hien shop co khoang")
+                || normalized.Contains("mau xe trong he thong")
+                || normalized.Contains("lay truoc vai mau")
+                || normalized.Contains("de tham khao");
+        }
         private static string BuildProductCardCaption(ChatProductCard product, string? productUrl)
         {
             var safeName = EscapeTelegramHtml(product.Ten);

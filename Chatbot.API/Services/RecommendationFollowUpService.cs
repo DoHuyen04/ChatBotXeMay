@@ -4,6 +4,7 @@ using Chatbot.API.Models.Intent;
 using Chatbot.API.Models.Responses;
 using Chatbot.API.Models.ToolApi;
 using Chatbot.API.Services.Interfaces;
+using Chatbot.API.Tools;
 
 namespace Chatbot.API.Services
 {
@@ -31,6 +32,15 @@ namespace Chatbot.API.Services
     ParsedIntent intent,
     CustomerPreferenceProfile profile)
         {
+            if (string.Equals(intent.FollowUpType, "rank_current_list", StringComparison.OrdinalIgnoreCase) ||
+    intent.IsProductRankingQuery)
+            {
+                return await HandleRankCurrentListAsync(
+                    conversationId,
+                    normalizedMessage,
+                    intent,
+                    profile);
+            }
             bool isPickBest =
     string.Equals(intent.FollowUpType, "pick_best", StringComparison.OrdinalIgnoreCase);
 
@@ -306,6 +316,36 @@ namespace Chatbot.API.Services
             if (reranked == null || reranked.Count == 0)
             {
                 return null;
+            }
+            if (LooksLikePowerQuestion(normalizedMessage))
+            {
+                var bestPower = products
+                    .OrderByDescending(GetEngineStrengthScore)
+                    .ThenByDescending(x => x.Gia)
+                    .ThenByDescending(x => x.SoLuong)
+                    .FirstOrDefault();
+
+                if (bestPower != null)
+                {
+                    await _conversationPreferenceService.UpdateCurrentRecommendedProductsAsync(
+                        conversationId,
+                        new List<ProductSummaryDto> { bestPower },
+                        "followup_power");
+
+                    return new ChatResponse
+                    {
+                        Success = true,
+                        ConversationId = conversationId,
+                        UsedAI = false,
+                        Reply =
+                            $"Nếu xét máy khỏe hơn trong nhóm vừa gợi ý, mình nghiêng về **{bestPower.Ten}**.\n\n" +
+                            $"Mẫu này phù hợp hơn nếu bạn muốn cảm giác chạy mạnh và chắc hơn.",
+                        Products = new List<ChatProductCard>
+            {
+                ChatProductCardMapper.Map(bestPower)
+            }
+                    };
+                }
             }
             if (string.Equals(intent.FollowUpType, "pick_best", StringComparison.OrdinalIgnoreCase))
             {
@@ -595,6 +635,19 @@ namespace Chatbot.API.Services
                     .ThenBy(x => x.Gia)
                     .ToList();
             }
+            if (text.Contains("manh hon") ||
+    text.Contains("khoe hon") ||
+    text.Contains("may khoe") ||
+    text.Contains("may manh") ||
+    text.Contains("boc hon") ||
+    text.Contains("chay boc"))
+            {
+                return items
+                    .OrderByDescending(GetEngineStrengthScore)
+                    .ThenByDescending(x => x.Gia)
+                    .ThenByDescending(x => x.SoLuong)
+                    .ToList();
+            }
 
             return items;
         }
@@ -796,11 +849,15 @@ namespace Chatbot.API.Services
             text = NormalizeText(text);
 
             return text.Contains("dat hon") ||
-                   text.Contains("xe nao dat hon") ||
-                   text.Contains("mau nao dat hon") ||
-                   text.Contains("cao hon") ||
-                   text.Contains("xin hon") ||
-                   text.Contains("cao cap hon");
+       text.Contains("xe nao dat hon") ||
+       text.Contains("mau nao dat hon") ||
+       text.Contains("cao hon") ||
+       text.Contains("gia cao hon") ||
+       text.Contains("nhinh hon") ||
+       text.Contains("xin hon") ||
+       text.Contains("cao cap hon") ||
+       text.Contains("nang cap hon") ||
+       text.Contains("len doi hon");
         }
         private static string NormalizeText(string? value)
         {
@@ -821,6 +878,271 @@ namespace Chatbot.API.Services
                 .Replace('ư', 'u').Replace('ừ', 'u').Replace('ứ', 'u').Replace('ự', 'u').Replace('ử', 'u').Replace('ữ', 'u')
                 .Replace('ỳ', 'y').Replace('ý', 'y').Replace('ỵ', 'y').Replace('ỷ', 'y').Replace('ỹ', 'y')
                 .Replace('đ', 'd');
+        }
+        private async Task<ChatResponse?> HandleRankCurrentListAsync(
+    string conversationId,
+    string normalizedMessage,
+    ParsedIntent intent,
+    CustomerPreferenceProfile profile)
+        {
+            var sourceNames = GetCurrentRecommendationNames(profile);
+
+            if (sourceNames.Count == 0)
+            {
+                return new ChatResponse
+                {
+                    Success = true,
+                    ConversationId = conversationId,
+                    UsedAI = false,
+                    Reply = "Mình chưa có danh sách xe nào để chọn. Bạn hãy hỏi tư vấn trước, ví dụ: tư vấn xe nữ khoảng 30 triệu."
+                };
+            }
+
+            var products = new List<ProductSummaryDto>();
+
+            foreach (var name in sourceNames)
+            {
+                var result = await _toolClient.SearchProductsAsync(name, 3);
+                var product = result?.Items?
+                    .Where(x => x != null)
+                    .OrderByDescending(x => string.Equals(x.Ten, name, StringComparison.OrdinalIgnoreCase))
+                    .ThenByDescending(x => x.SoLuong)
+                    .FirstOrDefault();
+
+                if (product != null && !products.Any(x => x.Id == product.Id))
+                    products.Add(product);
+            }
+
+            if (products.Count == 0)
+            {
+                return new ChatResponse
+                {
+                    Success = true,
+                    ConversationId = conversationId,
+                    UsedAI = false,
+                    Reply = "Mình chưa lấy lại được thông tin các xe vừa gợi ý. Bạn thử hỏi lại danh sách tư vấn giúp mình nhé."
+                };
+            }
+
+            var rankingType = intent.ProductRankingType;
+            if (string.IsNullOrWhiteSpace(rankingType))
+                rankingType = ResolveRankingTypeForFollowUp(normalizedMessage);
+
+            var selected = PickRankedProduct(products, rankingType);
+
+            var reason = BuildRankedProductReason(selected, rankingType, products);
+
+            return new ChatResponse
+            {
+                Success = true,
+                ConversationId = conversationId,
+                UsedAI = false,
+                UsedTool = ToolNames.SearchProducts,
+                Reply = reason,
+                Products = new List<ChatProductCard>
+        {
+            ChatProductCardMapper.Map(selected)
+        }
+            };
+        }
+        private static List<string> GetCurrentRecommendationNames(CustomerPreferenceProfile profile)
+        {
+            var result = new List<string>();
+
+            if (profile.CurrentRecommendedProducts?.Count > 0)
+                result.AddRange(profile.CurrentRecommendedProducts);
+
+            if (result.Count == 0 && profile.LastRecommendedProducts?.Count > 0)
+                result.AddRange(profile.LastRecommendedProducts);
+
+            if (result.Count == 0 && profile.BaseRecommendedProducts?.Count > 0)
+                result.AddRange(profile.BaseRecommendedProducts);
+
+            if (result.Count == 0 && profile.LastComparedProducts?.Count > 0)
+                result.AddRange(profile.LastComparedProducts);
+
+            return result
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private static string ResolveRankingTypeForFollowUp(string message)
+        {
+            var text = NormalizeText(message);
+
+            if (text.Contains("re"))
+                return "cheapest";
+
+            if (text.Contains("tiet kiem xang") ||
+                text.Contains("hao xang it") ||
+                text.Contains("it hao xang"))
+                return "fuel_saving";
+
+            if (text.Contains("de di") ||
+                text.Contains("de chong chan") ||
+                text.Contains("de kiem soat"))
+                return "easy_control";
+
+            if (text.Contains("may khoe") ||
+     text.Contains("dong co khoe") ||
+     text.Contains("khoe nhat") ||
+     text.Contains("khoe hon") ||
+     text.Contains("manh hon") ||
+     text.Contains("may manh") ||
+     text.Contains("boc hon") ||
+     text.Contains("chay boc"))
+                return "engine_strength";
+
+            return "best_fit";
+        }
+
+        private static ProductSummaryDto PickRankedProduct(
+            List<ProductSummaryDto> products,
+            string rankingType)
+        {
+            return rankingType switch
+            {
+                "cheapest" => products
+                    .OrderBy(x => x.Gia)
+                    .First(),
+
+                "fuel_saving" => products
+                    .OrderByDescending(GetFuelSavingScore)
+                    .ThenBy(x => x.Gia)
+                    .First(),
+
+                "easy_control" => products
+                    .OrderByDescending(GetEasyControlScore)
+                    .ThenBy(x => x.Gia)
+                    .First(),
+
+                "engine_strength" => products
+                    .OrderByDescending(GetEngineStrengthScore)
+                    .ThenByDescending(x => x.Gia)
+                    .First(),
+
+                _ => products
+                    .OrderByDescending(GetBestFitScore)
+                    .ThenBy(x => x.Gia)
+                    .First()
+            };
+        }
+
+        private static int GetFuelSavingScore(ProductSummaryDto product)
+        {
+            var name = NormalizeText(product.Ten);
+            var type = NormalizeText(product.Loai);
+
+            int score = 0;
+
+            if (name.Contains("vision")) score += 40;
+            if (name.Contains("wave")) score += 38;
+            if (name.Contains("future")) score += 35;
+            if (name.Contains("sirius")) score += 35;
+            if (name.Contains("jupiter")) score += 28;
+            if (name.Contains("latte")) score += 22;
+
+            if (type.Contains("xe so")) score += 16;
+            if (type.Contains("tay ga")) score += 6;
+
+            return score;
+        }
+
+        private static int GetEasyControlScore(ProductSummaryDto product)
+        {
+            var name = NormalizeText(product.Ten);
+            var type = NormalizeText(product.Loai);
+
+            int score = 0;
+
+            if (name.Contains("vision")) score += 45;
+            if (name.Contains("latte")) score += 38;
+            if (name.Contains("zip")) score += 36;
+            if (name.Contains("janus")) score += 36;
+            if (name.Contains("grande")) score += 30;
+            if (name.Contains("attila")) score += 28;
+
+            if (type.Contains("tay ga")) score += 14;
+
+            if (name.Contains("winner") || name.Contains("exciter") || name.Contains("husky"))
+                score -= 30;
+
+            return score;
+        }
+
+        private static int GetEngineStrengthScore(ProductSummaryDto product)
+        {
+            var name = NormalizeText(product.Ten);
+            int score = 0;
+
+            if (product.CC.HasValue)
+                score += product.CC.Value;
+
+            if (name.Contains("winner")) score += 40;
+            if (name.Contains("exciter")) score += 40;
+            if (name.Contains("air blade")) score += 25;
+            if (name.Contains("sh")) score += 35;
+            if (name.Contains("pcx")) score += 25;
+
+            return score;
+        }
+
+        private static int GetBestFitScore(ProductSummaryDto product)
+        {
+            var name = NormalizeText(product.Ten);
+            int score = 0;
+
+            if (name.Contains("vision")) score += 35;
+            if (name.Contains("air blade")) score += 30;
+            if (name.Contains("future")) score += 28;
+            if (name.Contains("latte")) score += 26;
+            if (name.Contains("freego")) score += 24;
+
+            if (product.SoLuong > 0)
+                score += 10;
+
+            if (product.Gia <= 35_000_000)
+                score += 8;
+
+            return score;
+        }
+
+        private static string BuildRankedProductReason(
+            ProductSummaryDto selected,
+            string rankingType,
+            List<ProductSummaryDto> products)
+        {
+            return rankingType switch
+            {
+                "cheapest" =>
+                    $"Trong các mẫu mình vừa gợi ý, **{selected.Ten}** là mẫu rẻ nhất, giá khoảng **{selected.Gia:N0} VNĐ**.\n\nMẫu này phù hợp nếu bạn muốn ưu tiên tiết kiệm chi phí.",
+
+                "fuel_saving" =>
+                    $"Nếu xét theo hướng tiết kiệm xăng trong các mẫu vừa gợi ý, mình nghiêng về **{selected.Ten}**.\n\nMẫu này đáng cân nhắc nếu bạn muốn giảm chi phí sử dụng hằng ngày.",
+
+                "easy_control" =>
+                    $"Nếu ưu tiên dễ đi, dễ kiểm soát trong các mẫu vừa gợi ý, mình chọn **{selected.Ten}**.\n\nMẫu này hợp hơn nếu bạn cần xe nhẹ nhàng, dễ dùng khi đi phố.",
+
+                "engine_strength" =>
+                    $"Nếu ưu tiên máy khỏe hơn trong các mẫu vừa gợi ý, mình nghiêng về **{selected.Ten}**.\n\nMẫu này phù hợp hơn nếu bạn muốn cảm giác chạy mạnh và chắc hơn.",
+
+                _ =>
+                    $"Nếu phải chọn một mẫu phù hợp nhất trong các xe vừa gợi ý, mình sẽ chọn **{selected.Ten}**.\n\nMẫu này cân bằng tốt hơn giữa giá, nhu cầu sử dụng và độ dễ chọn."
+            };
+        }
+        private static bool LooksLikePowerQuestion(string message)
+        {
+            var text = NormalizeText(message);
+
+            return
+                text.Contains("manh hon") ||
+                text.Contains("khoe hon") ||
+                text.Contains("may khoe") ||
+                text.Contains("may manh") ||
+                text.Contains("boc hon") ||
+                text.Contains("chay boc") ||
+                text.Contains("dong co khoe");
         }
     }
 

@@ -50,7 +50,17 @@ Schema bắt buộc:
 }
 
 Quy ước:
-- intent dùng một trong: recommendation, comparison, product_detail, price_lookup, order_lookup, other.
+- intent dùng một trong: recommendation, comparison, product_detail, price_lookup, stock_lookup, order_lookup, policy_info, service_info, other.
+
+- policy_info dùng cho các câu hỏi về tri thức/chính sách chung của shop như: bảo hành, trả góp, đổi trả, hoàn tiền, đặt cọc, giấy tờ xe, biển số, giá lăn bánh, bảo hiểm, khuyến mãi, thanh toán.
+
+- service_info dùng cho các câu hỏi về dịch vụ/tri thức hỗ trợ như: giao hàng, bảo dưỡng, lái thử, cứu hộ, thu cũ đổi mới, mua online, ứng dụng xe, công nghệ xe, phong thủy màu xe.
+
+- price_lookup chỉ dùng khi người dùng hỏi giá niêm yết hoặc giá bán của một mẫu xe cụ thể trong DB, ví dụ: "Vision giá bao nhiêu", "Air Blade bao tiền".
+
+- stock_lookup chỉ dùng khi người dùng hỏi tồn kho/còn hàng/hết hàng/giao ngay của một mẫu xe cụ thể trong DB, ví dụ: "Vision còn hàng không", "Air Blade hết hàng chưa", "Grande có sẵn không".
+
+- Nếu câu hỏi hỏi chính sách xử lý khi xe hết hàng hoặc muốn đặt trước/giữ xe/chờ hàng, ví dụ: "xe hết hàng thì đặt trước được không", "hết xe thì bao lâu có hàng", thì dùng policy_info hoặc service_info, không dùng stock_lookup.
 - brand_preference chỉ chứa sở thích tích cực.
 - negative_preference chứa mọi sở thích phủ định theo brand/model/type.
 - budget quy về VND số nguyên (ví dụ 40 triệu -> 40000000).

@@ -194,19 +194,26 @@ namespace Chatbot.API.Services
                     Reply = "Bạn muốn mình tra thông tin của mẫu xe nào vậy? Bạn nhập rõ tên xe giúp mình nhé, ví dụ: Honda Vision, Air Blade hoặc SH 150i."
                 };
             }
+            bool hasCurrentTurnProduct =
+    intent.MentionedProducts != null &&
+    intent.MentionedProducts.Any(x => !string.IsNullOrWhiteSpace(x));
 
+            bool hasExplicitNewProductInCurrentTurn =
+                hasCurrentTurnProduct ||
+                !string.IsNullOrWhiteSpace(DetectProductNameFromText(normalizedMessage));
             bool isLookupFollowUp =
-       hasLookupContext &&
-       !hasExplicitProductSignal &&
-       (
-           isReferenceLookupFollowUp ||
-           isContextualLookupFollowUp ||
-           LooksLikeLookupFieldQuestion(normalizedMessage) ||
-           (
-               string.Equals(profile.ActiveFlow, ChatFlowType.ProductLookup, StringComparison.OrdinalIgnoreCase) &&
-               hasLookupField
-           )
-       );
+        hasLookupContext &&
+        !hasExplicitNewProductInCurrentTurn &&
+        !hasExplicitProductSignal &&
+        (
+            isReferenceLookupFollowUp ||
+            isContextualLookupFollowUp ||
+            LooksLikeLookupFieldQuestion(normalizedMessage) ||
+            (
+                string.Equals(profile.ActiveFlow, ChatFlowType.ProductLookup, StringComparison.OrdinalIgnoreCase) &&
+                hasLookupField
+            )
+        );
 
             bool routeAlreadyLookup =
                 string.Equals(profile.ActiveFlow, ChatFlowType.ProductLookup, StringComparison.OrdinalIgnoreCase) ||
@@ -280,20 +287,7 @@ namespace Chatbot.API.Services
 
                 resolvedProduct = explicitMatch;
             }
-            bool hasCurrentTurnProduct =
-     intent.MentionedProducts != null &&
-     intent.MentionedProducts.Any(x => !string.IsNullOrWhiteSpace(x));
-            if (resolvedProduct == null && hasCurrentTurnProduct)
-            {
-                foreach (var productName in intent.MentionedProducts
-                             .Where(x => !string.IsNullOrWhiteSpace(x))
-                             .Distinct(StringComparer.OrdinalIgnoreCase))
-                {
-                    resolvedProduct = await SearchBestProductByNameAsync(productName);
-                    if (resolvedProduct != null)
-                        break;
-                }
-            }
+           
             else if (isLookupFollowUp && hasLookupContext)
             {
                 if (hasStrongLookupContext)
@@ -315,13 +309,42 @@ namespace Chatbot.API.Services
                 }
             }
             _logger.LogWarning(
-    "LOOKUP CANDIDATES => Message={Message}, Candidates={Candidates}, IntentMentioned={Mentioned}, LastLookup={LastLookup}, LastResolved={LastResolved}",
-    normalizedMessage,
-    string.Join(" | ", candidateNames),
-    string.Join(" | ", intent.MentionedProducts ?? new List<string>()),
-    profile.LastLookupProductName,
-    profile.LastResolvedProductName);
-            resolvedProduct ??= await ResolveBestProductAsync(intent, profile, normalizedMessage);
+     "LOOKUP CANDIDATES => Message={Message}, Candidates={Candidates}, IntentMentioned={Mentioned}, LastLookup={LastLookup}, LastResolved={LastResolved}",
+     normalizedMessage,
+     string.Join(" | ", candidateNames),
+     string.Join(" | ", intent.MentionedProducts ?? new List<string>()),
+     profile.LastLookupProductName,
+     profile.LastResolvedProductName);
+
+            if (resolvedProduct == null && hasExplicitNewProductInCurrentTurn)
+            {
+                resolvedProduct = await ResolveCurrentTurnProductOnlyAsync(intent, normalizedMessage);
+
+                if (resolvedProduct == null)
+                {
+                    var freshProductName =
+                        intent.MentionedProducts?
+                            .FirstOrDefault(x => !string.IsNullOrWhiteSpace(x))
+                        ?? DetectProductNameFromText(normalizedMessage)
+                        ?? ExtractLookupCandidateFromMessage(normalizedMessage)
+                        ?? "mẫu xe này";
+
+                    return new ChatResponse
+                    {
+                        Success = true,
+                        ConversationId = conversationId,
+                        UsedAI = false,
+                        UsedTool = ToolNames.SearchProducts,
+                        Reply = $"Hiện shop chưa tìm thấy mẫu **{freshProductName}** trong dữ liệu sản phẩm. " +
+                                "Bạn kiểm tra lại tên xe giúp mình, hoặc có thể hỏi mẫu khác như Honda Vision, Air Blade, Yamaha Grande nhé.",
+                        Products = new List<ChatProductCard>()
+                    };
+                }
+            }
+            else
+            {
+                resolvedProduct ??= await ResolveBestProductAsync(intent, profile, normalizedMessage);
+            }
             if (resolvedProduct == null && isReferenceLookupFollowUp && hasStrongLookupContext)
             {
                 resolvedProduct = await ResolveFromLookupContextAsync(profile, normalizedMessage);
@@ -388,6 +411,41 @@ namespace Chatbot.API.Services
             var candidateNames = BuildCandidateNames(intent, profile, normalizedMessage);
 
             foreach (var candidate in candidateNames)
+            {
+                var bestMatch = await SearchBestProductByNameAsync(candidate);
+                if (bestMatch != null)
+                    return bestMatch;
+            }
+
+            return null;
+        }
+        private async Task<ProductSummaryDto?> ResolveCurrentTurnProductOnlyAsync(
+    ParsedIntent intent,
+    string normalizedMessage)
+        {
+            var candidates = new List<string>();
+
+            if (intent.MentionedProducts != null)
+            {
+                candidates.AddRange(intent.MentionedProducts
+                    .Where(x => !string.IsNullOrWhiteSpace(x)));
+            }
+
+            var detectedName = DetectProductNameFromText(normalizedMessage);
+            if (!string.IsNullOrWhiteSpace(detectedName))
+            {
+                candidates.Add(detectedName);
+            }
+
+            var explicitCandidate = ExtractLookupCandidateFromMessage(normalizedMessage);
+            if (!string.IsNullOrWhiteSpace(explicitCandidate))
+            {
+                candidates.Add(explicitCandidate);
+            }
+
+            foreach (var candidate in candidates
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 var bestMatch = await SearchBestProductByNameAsync(candidate);
                 if (bestMatch != null)
@@ -502,6 +560,11 @@ namespace Chatbot.API.Services
         private static string? ExtractLookupCandidateFromMessage(string? message)
         {
             var originalText = NormalizeText(message);
+            if (LooksLikeLookupFieldQuestion(originalText) ||
+    LooksLikePureLookupFollowUp(originalText))
+            {
+                return null;
+            }
             if (IsLookupReferenceLikeMessage(originalText) && LooksLikeCriterionFollowUp(originalText))
                 return null;
 
@@ -1048,6 +1111,18 @@ namespace Chatbot.API.Services
             var text = message.Trim().ToLowerInvariant();
             if (LooksLikeCatalogBrandQuestion(text) || LooksLikeCatalogCategoryQuestion(text))
                 return null;
+            if (text.Contains("tư vấn") ||
+    text.Contains("tu van") ||
+    text.Contains("đánh giá") ||
+    text.Contains("danh gia") ||
+    text.Contains("review") ||
+    text.Contains("có nên mua") ||
+    text.Contains("co nen mua") ||
+    text.Contains("nên mua") ||
+    text.Contains("nen mua"))
+            {
+                return "detail";
+            }
             if (text.Contains("trả góp") || text.Contains("tra gop") || text.Contains("góp") || text.Contains("gop"))
                 return "installment";
 
@@ -1810,6 +1885,23 @@ namespace Chatbot.API.Services
             return $"**{name}** phù hợp với:\n" +
                    string.Join("\n", reasons.Distinct().Select(x => $"- {x}")) +
                    "\n\nBạn có thể hỏi thêm về giá, tồn kho, màu sắc hoặc máy khỏe không để cân nhắc kỹ hơn.";
+        }
+        private static bool LooksLikePureLookupFollowUp(string message)
+        {
+            var text = NormalizeText(message);
+
+            return
+                text.Contains("xe nay thuoc loai gi") ||
+                text.Contains("mau nay thuoc loai gi") ||
+                text.Contains("con nay thuoc loai gi") ||
+                text.Contains("thuoc loai gi") ||
+                text.Contains("dong xe gi") ||
+                text.Contains("loai xe gi") ||
+                text.Contains("may khoe khong") ||
+                text.Contains("dong co khoe khong") ||
+                text.Contains("chay khoe khong") ||
+                text.Contains("boc khong") ||
+                text.Contains("tiet kiem xang khong");
         }
     }
 }

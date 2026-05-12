@@ -898,7 +898,7 @@ namespace Chatbot.API.Services
                 normalizedMessage,
                 conversationId);
 
-            if (intent.MentionedProducts.Count > 0 && items.Count >= 4)
+            if (ShouldExcludeMentionedProductsAsAlternatives(normalizedMessage, intent) && items.Count >= 4)
             {
                 var mentionedSet = intent.MentionedProducts
                     .Where(x => !string.IsNullOrWhiteSpace(x))
@@ -914,6 +914,46 @@ namespace Chatbot.API.Services
             }
 
             return items;
+        }
+        private static bool ShouldExcludeMentionedProductsAsAlternatives(
+    string normalizedMessage,
+    ParsedIntent intent)
+        {
+            var text = NormalizeText(normalizedMessage);
+
+            if (intent.MentionedProducts == null || intent.MentionedProducts.Count == 0)
+                return false;
+
+            bool asksSpecificProductConsult =
+                intent.MentionedProducts.Count == 1 &&
+                ContainsAny(text,
+                    "tu van",
+                    "goi y",
+                    "nen mua",
+                    "co nen mua",
+                    "phu hop",
+                    "danh gia",
+                    "review");
+
+            bool asksAlternative =
+                ContainsAny(text,
+                    "khac",
+                    "mau khac",
+                    "xe khac",
+                    "con khac",
+                    "tuong tu",
+                    "giong",
+                    "thay the",
+                    "doi mau",
+                    "doi con");
+
+            if (asksSpecificProductConsult && !asksAlternative)
+                return false;
+
+            return asksAlternative ||
+                   intent.ExcludePreviousProducts ||
+                   string.Equals(intent.FollowUpType, "rerank_previous_list", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(intent.FollowUpType, "change_product", StringComparison.OrdinalIgnoreCase);
         }
 
 
@@ -1496,7 +1536,41 @@ namespace Chatbot.API.Services
 
             var normalizedReason = NormalizeText(reason);
             var currentName = NormalizeText(currentProduct.Ten);
+            if (!string.IsNullOrWhiteSpace(currentName) &&
+    normalizedReason.Contains(currentName))
+            {
+                return false;
+            }
 
+            if (normalizedReason.Contains("triệu") ||
+                normalizedReason.Contains("trieu") ||
+                normalizedReason.Contains("vnđ") ||
+                normalizedReason.Contains("vnd") ||
+                normalizedReason.Contains("giá "))
+            {
+                return false;
+            }
+            if (!string.IsNullOrWhiteSpace(currentName) &&
+    normalizedReason.Contains(currentName))
+            {
+                return false;
+            }
+
+            var currentCoreName = RemoveBrandPrefix(currentName);
+            if (!string.IsNullOrWhiteSpace(currentCoreName) &&
+                currentCoreName.Length >= 4 &&
+                normalizedReason.Contains(currentCoreName))
+            {
+                return false;
+            }
+
+            if (normalizedReason.Contains("trieu") ||
+                normalizedReason.Contains("vnd") ||
+                normalizedReason.Contains("vnđ") ||
+                normalizedReason.Contains("gia "))
+            {
+                return false;
+            }
             foreach (var product in currentProducts)
             {
                 if (product == null || product.Id == currentProduct.Id)

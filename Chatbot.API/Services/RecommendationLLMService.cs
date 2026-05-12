@@ -141,6 +141,16 @@ namespace Chatbot.API.Services
             sb.AppendLine("18. Nếu danh sách candidate còn chứa các xe bị loại, phải bỏ qua khi chọn recommendation.");
             sb.AppendLine("19. Mỗi reason phải khác nhau rõ ràng; không dùng cùng một cấu trúc câu cho nhiều xe.");
             sb.AppendLine("20. Reason nên giống lời tư vấn bán hàng ngắn gọn, không giống mô tả máy móc.");
+            sb.AppendLine("21. Không được nhắc lại tên xe trong reason.");
+            sb.AppendLine("22. Không được nhắc lại giá tiền trong reason.");
+            sb.AppendLine("23. Mỗi xe phải có cách diễn đạt khác nhau.");
+            sb.AppendLine("24. Không dùng lặp lại các cụm như 'mức giá dễ tiếp cận', 'phù hợp nhu cầu hiện tại' cho nhiều xe.");
+            sb.AppendLine("25. Reason nên ngắn tự nhiên như nhân viên tư vấn thật.");
+            sb.AppendLine("26. Không được bịa thêm màu xe, khuyến mãi, mức tiêu hao xăng hoặc thông số không có trong candidate.");
+            sb.AppendLine("27. Không được đoán sai loại xe.");
+            sb.AppendLine("28. Nếu candidate có category là xe ga thì reason không được gọi là xe số.");
+            sb.AppendLine("29. Nếu candidate có category là xe số thì reason không được gọi là xe ga.");
+            sb.AppendLine("30. Reason phải bám đúng brand, category, price, stock, cc, tags đã cung cấp trong candidate.");
 
             sb.AppendLine("Tóm tắt ngữ cảnh cần ưu tiên:");
             sb.AppendLine($"- Tin nhắn hiện tại: {message}");
@@ -212,7 +222,14 @@ namespace Chatbot.API.Services
             sb.AppendLine("Danh sách candidate hợp lệ:");
             foreach (var item in candidates)
             {
-                sb.AppendLine($"- productId={item.Id}; name={item.Ten}; brand={item.ThuongHieu}; category={item.Loai}; price={item.Gia}; stock={item.SoLuong}; cc={item.CC}; tags={item.Tags}");
+                sb.AppendLine($"- productId={item.Id}");
+                sb.AppendLine($"  name={item.Ten}");
+                sb.AppendLine($"  brand={item.ThuongHieu}");
+                sb.AppendLine($"  category={item.Loai}");
+                sb.AppendLine($"  price={item.Gia:N0} VNĐ");
+                sb.AppendLine($"  stock={item.SoLuong}");
+                sb.AppendLine($"  cc={item.CC}");
+                sb.AppendLine($"  tags={item.Tags}");
             }
 
             sb.AppendLine();
@@ -242,7 +259,9 @@ namespace Chatbot.API.Services
             sb.AppendLine("- Nếu xe được chọn có giá cao hơn ngân sách, reason phải nói rõ là phương án nâng nhẹ ngân sách.");
             sb.AppendLine("- Reason nên dài 12-24 từ, có chi tiết cụ thể, tránh câu rỗng như 'đáng cân nhắc'.");
             sb.AppendLine("- Nếu không chắc tiêu chí nào khớp, ưu tiên nêu giá + loại xe + mục đích dùng dựa trên candidate và intent.");
-
+            sb.AppendLine("- Tuyệt đối không tự suy luận category từ tên xe; chỉ dùng category đã ghi trong candidate.");
+            sb.AppendLine("- Không được viết 'xe số' nếu category không phải xe số.");
+            sb.AppendLine("- Không được viết 'xe ga' nếu category không phải xe ga.");
             return sb.ToString();
         }
 

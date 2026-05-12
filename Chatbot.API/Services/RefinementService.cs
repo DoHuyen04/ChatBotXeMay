@@ -6,6 +6,7 @@ using Chatbot.API.Configurations;
 using Microsoft.Extensions.Options;
 using Chatbot.API.Services.Interfaces;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Chatbot.API.Services
 {
@@ -76,6 +77,17 @@ namespace Chatbot.API.Services
     "ENTER REFINEMENT => ConversationId={ConversationId}, Message={Message}",
     conversationId,
     normalizedMessage);
+            if (string.Equals(intent.FollowUpType, "rank_current_list", StringComparison.OrdinalIgnoreCase) ||
+    intent.IsProductRankingQuery ||
+    LooksLikeRankingQuestion(normalizedMessage))
+            {
+                _logger.LogWarning(
+                    "Refinement bypassed because message is ranking current recommendation list. ConversationId={ConversationId}, Message={Message}",
+                    conversationId,
+                    normalizedMessage);
+
+                return null;
+            }
             if (LooksLikeOtherBrandBrowsingQuestion(normalizedMessage) &&
      string.Equals(intent.FollowUpType, "other_brand", StringComparison.OrdinalIgnoreCase) &&
      !string.IsNullOrWhiteSpace(profile.PreferredBrand) &&
@@ -133,9 +145,12 @@ namespace Chatbot.API.Services
             }
             if (profile.HasActiveCompareContext && profile.LastComparedProducts.Count >= 2)
             {
-                if (LooksLikeCheaperRequest(NormalizeText(normalizedMessage)) ||
-                    LooksLikeDifferentAlternativeRequest(NormalizeText(normalizedMessage)) ||
-                    LooksLikeBroaderAlternativeRequest(NormalizeText(normalizedMessage)))
+                var text = NormalizeText(normalizedMessage);
+
+                if (LooksLikeCheaperRequest(text) ||
+                    LooksLikeMoreExpensiveRequest(text) ||
+                    LooksLikeDifferentAlternativeRequest(text) ||
+                    LooksLikeBroaderAlternativeRequest(text))
                 {
                     profile.CurrentRecommendedProducts = profile.LastComparedProducts
                         .Where(x => !string.IsNullOrWhiteSpace(x))
@@ -243,6 +258,11 @@ namespace Chatbot.API.Services
             var signals = AnalyzeRefinementSignals(normalizedMessage, intent, profile);
             var hasHardFilterChange = signals.HasHardFilterChange;
             var hasSoftPreferenceChange = signals.HasSoftPreferenceChange;
+            if (signals.PreferCheaper || signals.PreferMoreExpensive)
+            {
+                hasHardFilterChange = false;
+                hasSoftPreferenceChange = true;
+            }
             _logger.LogWarning(
     "REFINEMENT SIGNALS => PreferCheaper={PreferCheaper}, PreferMoreExpensive={PreferMoreExpensive}, HasSoftPreferenceChange={HasSoftPreferenceChange}, HasHardFilterChange={HasHardFilterChange}, Brand={Brand}, Category={Category}, PriceMin={PriceMin}, PriceMax={PriceMax}, TargetPrice={TargetPrice}",
     signals.PreferCheaper,
@@ -703,9 +723,21 @@ namespace Chatbot.API.Services
     signals);
                 }
 
-                var rankedRelative = candidateProducts
-                    .Take(Math.Min(4, candidateProducts.Count))
-                    .ToList();
+                var rankedRelative = signals.PreferCheaper
+    ? candidateProducts
+        .OrderBy(x => x.Gia)
+        .ThenByDescending(x => x.SoLuong)
+        .Take(Math.Min(4, candidateProducts.Count))
+        .ToList()
+    : signals.PreferMoreExpensive
+        ? candidateProducts
+            .OrderBy(x => x.Gia)
+            .ThenByDescending(x => x.SoLuong)
+            .Take(Math.Min(4, candidateProducts.Count))
+            .ToList()
+        : candidateProducts
+            .Take(Math.Min(4, candidateProducts.Count))
+            .ToList();
 
                 await _conversationPreferenceService.UpdateCurrentRecommendedProductsAsync(
                     conversationId,
@@ -1366,8 +1398,9 @@ namespace Chatbot.API.Services
 
             if (signals.PreferMoreExpensive)
                 return PickReasonByName(name,
-                    "nhỉnh hơn một chút nhưng hợp nếu bạn muốn nâng lên lựa chọn cao hơn",
-                    "đáng cân nhắc nếu bạn muốn chọn mẫu cao hơn nhóm vừa xem");
+                    "cao hơn nhóm vừa xem, hợp nếu bạn muốn xe mạnh và nhiều tiện ích hơn",
+                    "nằm ở phân khúc cao hơn, phù hợp nếu bạn muốn trải nghiệm tốt hơn",
+                    "đáng cân nhắc nếu bạn muốn nâng cấp lên nhóm xe cao cấp hơn");
 
             if (signals.PreferDifferent || signals.WantsBroaderAlternatives)
                 return PickReasonByName(name,
@@ -1743,18 +1776,25 @@ namespace Chatbot.API.Services
             text.Contains("học sinh") ||
             text.Contains("hoc sinh");
 
-        private static bool LooksLikeCheaperRequest(string text) =>
-    text.Contains("re hon") ||
-    text.Contains("mau nao re hon") ||
-    text.Contains("xe nao re hon") ||
-    text.Contains("co mau nao re hon") ||
-    text.Contains("mem hon") ||
-    text.Contains("gia thap hon") ||
-    text.Contains("thap hon") ||
-    text.Contains("it tien hon") ||
-    text.Contains("tiet kiem hon") ||
-    text.Contains("xuong gia") ||
-    text.Contains("xuong tien");
+        private static bool LooksLikeCheaperRequest(string text)
+        {
+            text = NormalizeText(text);
+
+            return
+                text.Contains("re hon") ||
+                text.Contains("mau nao re hon") ||
+                text.Contains("xe nao re hon") ||
+                text.Contains("co mau nao re hon") ||
+                text.Contains("co xe nao re hon") ||
+                text.Contains("mem hon") ||
+                text.Contains("gia mem hon") ||
+                text.Contains("gia thap hon") ||
+                text.Contains("thap hon") ||
+                text.Contains("it tien hon") ||
+                text.Contains("xuong gia") ||
+                text.Contains("xuong tien") ||
+                Regex.IsMatch(text, @"r.\s*hon", RegexOptions.IgnoreCase);
+        }
 
         private static bool LooksLikeDifferentAlternativeRequest(string text) =>
     text.Contains("loai khac") ||
@@ -2202,15 +2242,25 @@ namespace Chatbot.API.Services
             items = ApplyAllExclusions(items, intent, profile);
             return items;
         }
-        private static bool LooksLikeMoreExpensiveRequest(string text) =>
-    text.Contains("đắt hơn") ||
-    text.Contains("dat hon") ||
-    text.Contains("cao hơn") ||
-    text.Contains("cao hon") ||
-    text.Contains("xịn hơn") ||
-    text.Contains("xin hon") ||
-    text.Contains("nhỉnh hơn") ||
-    text.Contains("nhinh hon");
+        private static bool LooksLikeMoreExpensiveRequest(string text)
+        {
+            text = NormalizeText(text);
+
+            return
+                text.Contains("dat hon") ||
+                text.Contains("cao hon") ||
+                text.Contains("gia cao hon") ||
+                text.Contains("nhinh hon") ||
+                text.Contains("nhich hon") ||
+                text.Contains("xin hon") ||
+                text.Contains("xịn hơn") ||
+                text.Contains("cao cap hon") ||
+                text.Contains("nang cap hon") ||
+                text.Contains("tot hon chut") ||
+                text.Contains("len doi hon") ||
+                Regex.IsMatch(text, @"d.\s*hon", RegexOptions.IgnoreCase) ||
+                Regex.IsMatch(text, @"c.\s*hon", RegexOptions.IgnoreCase);
+        }
         private static CurrentResultPriceBand BuildCurrentResultPriceBand(
     List<ProductSummaryDto> currentProducts)
         {
@@ -2254,12 +2304,14 @@ namespace Chatbot.API.Services
 
             if (signals.PreferMoreExpensive)
             {
-                return currentBand.MaxPrice
-                    ?? currentBand.MedianPrice
-                    ?? intent.PriceMin
-                    ?? intent.TargetPrice
-                    ?? profile.PriceMin
-                    ?? profile.TargetPrice;
+                return profile.LastComparedProducts?.Count >= 2
+                    ? currentBand.MaxPrice
+                    : currentBand.MaxPrice
+                        ?? currentBand.MedianPrice
+                        ?? intent.PriceMin
+                        ?? intent.TargetPrice
+                        ?? profile.PriceMin
+                        ?? profile.TargetPrice;
             }
 
             if (signalsLikeAround(intent) && intent.TargetPrice.HasValue)
@@ -2338,15 +2390,26 @@ namespace Chatbot.API.Services
                     category: fetchCategory,
                     take: 30);
 
-                return result?.Items?
+                var items = result?.Items?
                     .Where(x => x != null)
                     .ToList() ?? new List<ProductSummaryDto>();
-            }
 
-            // Lần 1: giữ brand + category nếu có
+                var filterIntent = intent.Clone();
+
+                if (signals.PreferCheaper || signals.PreferMoreExpensive)
+                {
+                    filterIntent.PriceMin = null;
+                    filterIntent.PriceMax = null;
+                    filterIntent.TargetPrice = null;
+                    filterIntent.FilterType = PriceFilterType.None;
+                }
+
+                items = ApplyIntentFilters(items, filterIntent);
+                items = ApplyAllExclusions(items, filterIntent, profile);
+
+                return items;
+            }
             var items = await FetchAsync(brand, category);
-            items = ApplyIntentFilters(items, intent);
-            items = ApplyAllExclusions(items, intent, profile);
 
             if (items.Count > 0)
                 return items;
@@ -3013,5 +3076,24 @@ namespace Chatbot.API.Services
 
             return await _replyRewriteService.RewriteAsync(normalizedMessage, draftReply);
         }
+        private static bool LooksLikeRankingQuestion(string message)
+        {
+            var text = NormalizeText(message);
+
+            return
+                text.Contains("re nhat") ||
+                text.Contains("tiet kiem xang nhat") ||
+                text.Contains("it hao xang nhat") ||
+                text.Contains("de di nhat") ||
+                text.Contains("de chong chan nhat") ||
+                text.Contains("may khoe nhat") ||
+                text.Contains("dong co khoe nhat") ||
+                text.Contains("xe nao may khoe") ||
+                text.Contains("mau nao may khoe") ||
+                text.Contains("manh nhat") ||
+                text.Contains("boc nhat") ||
+                text.Contains("phu hop nhat");
+        }
     }
+
 }

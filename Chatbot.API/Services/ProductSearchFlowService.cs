@@ -172,16 +172,16 @@ namespace Chatbot.API.Services
                 effectiveCategory = null;
             }
             bool shouldCarryProfileBudget =
-       profile.HasActiveRecommendationContext &&
-       !intent.PriceMin.HasValue &&
-       !intent.PriceMax.HasValue &&
-       !intent.TargetPrice.HasValue &&
-       (
-           intent.IsFollowUp ||
-           MessageHasExplicitCategory(normalizedMessage) ||
-           string.Equals(intent.FollowUpType, "none", StringComparison.OrdinalIgnoreCase)
-       );
-
+      profile.HasActiveRecommendationContext &&
+      !intent.PriceMin.HasValue &&
+      !intent.PriceMax.HasValue &&
+      !intent.TargetPrice.HasValue &&
+      (
+          intent.IsFollowUp ||
+          currentMessageHasBrand ||
+          currentMessageHasCategory ||
+          string.Equals(intent.FollowUpType, "none", StringComparison.OrdinalIgnoreCase)
+      );
             var effectiveMinPrice = intent.PriceMin ?? (shouldCarryProfileBudget ? profile.PriceMin : null);
             var effectiveMaxPrice = intent.PriceMax ?? (shouldCarryProfileBudget ? profile.PriceMax : null);
             var effectiveFilterType = intent.FilterType != PriceFilterType.None

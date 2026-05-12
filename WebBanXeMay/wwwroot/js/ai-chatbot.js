@@ -26,7 +26,9 @@
     return;
 
   const USER_STORAGE_KEY = "ai_chat_user_id";
-  const CURRENT_CONVERSATION_KEY = "ai_chat_current_conversation_id";
+    const CURRENT_CONVERSATION_KEY = "ai_chat_current_conversation_id";
+    const getCurrentConversationStorageKey = () =>
+        `${CURRENT_CONVERSATION_KEY}_${getUserId()}_${CHANNEL}`;
   const CHANNEL = "web";
   const AUTH_STATE_KEY = "ai_chat_auth_state";
   const AUTH_USER_KEY = "ai_chat_auth_user_id";
@@ -34,12 +36,11 @@
 
   let humanSupportKeywords = [];
 
-  const state = {
-    isSending: false,
-    currentConversationId:
-      sessionStorage.getItem(CURRENT_CONVERSATION_KEY) || null,
-    conversations: [],
-  };
+    const state = {
+        isSending: false,
+        currentConversationId: null,
+        conversations: [],
+    };
 
   function isAuthenticatedUser() {
     return document.getElementById("__isAuth")?.value === "1";
@@ -67,10 +68,10 @@
     return isAuthenticatedUser() ? "1" : "0";
   }
 
-  function clearLocalChatSession() {
-    sessionStorage.removeItem(CURRENT_CONVERSATION_KEY);
-    state.currentConversationId = null;
-  }
+    function clearLocalChatSession() {
+        localStorage.removeItem(getCurrentConversationStorageKey());
+        state.currentConversationId = null;
+    }
 
   function syncAuthSessionState() {
     const currentAuthState = getAuthState();
@@ -92,7 +93,8 @@
   }
 
   syncAuthSessionState();
-
+    state.currentConversationId =
+        localStorage.getItem(getCurrentConversationStorageKey()) || null;
   async function loadHumanSupportKeywords() {
     try {
       const response = await fetch(HUMAN_SUPPORT_KEYWORDS_URL, {
@@ -112,18 +114,17 @@
 
   loadHumanSupportKeywords();
 
-  function setCurrentConversationId(id) {
-    state.currentConversationId = id || null;
+    function setCurrentConversationId(id) {
+        state.currentConversationId = id || null;
 
-    if (state.currentConversationId) {
-      sessionStorage.setItem(
-        CURRENT_CONVERSATION_KEY,
-        state.currentConversationId,
-      );
-    } else {
-      sessionStorage.removeItem(CURRENT_CONVERSATION_KEY);
+        const storageKey = getCurrentConversationStorageKey();
+
+        if (state.currentConversationId) {
+            localStorage.setItem(storageKey, state.currentConversationId);
+        } else {
+            localStorage.removeItem(storageKey);
+        }
     }
-  }
 
   async function resetConversationRequest(conversationId) {
     const response = await fetch("/ai-chat/reset", {

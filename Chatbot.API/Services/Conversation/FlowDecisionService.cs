@@ -52,9 +52,87 @@ namespace Chatbot.API.Services.Conversation
             }
             bool hasRecommendationContext = HasRecommendationContext(conversationProfile);
             bool hasCompareContext = HasCompareContext(conversationProfile);
-            ResolveOrdinalProductsIfNeeded(effectiveIntent, conversationProfile, normalizedMessage);
-            bool hasLookupContext = HasLookupContext(conversationProfile);
 
+            ResolveOrdinalProductsIfNeeded(
+                effectiveIntent,
+                conversationProfile,
+                normalizedMessage);
+
+            bool hasLookupContext = HasLookupContext(conversationProfile);
+            if ((hasCompareContext || hasRecommendationContext) &&
+    LooksLikeAlternativeRecommendationRequest(text))
+            {
+                if (hasCompareContext)
+                {
+                    PrepareAlternativeRecommendationIntent(effectiveIntent, conversationProfile);
+                }
+
+                effectiveIntent.IntentType = "refine";
+                effectiveIntent.RouteFlow = ChatFlowType.Refinement;
+                effectiveIntent.IsFollowUp = true;
+                effectiveIntent.FollowUpType = "change_product";
+                effectiveIntent.HasNarrowRefinementSignal = true;
+                effectiveIntent.IsDirectCompare = false;
+                effectiveIntent.IsProductRankingQuery = false;
+                effectiveIntent.ProductRankingType = null;
+                effectiveIntent.IsProductSearch = false;
+                effectiveIntent.IsDirectProductLookup = false;
+                effectiveIntent.IsOpenRecommendation = false;
+                effectiveIntent.LookupField = null;
+                effectiveIntent.LookupTargetType = null;
+                effectiveIntent.ComparisonFeature = "price";
+
+                routing.FlowType = ChatFlowType.Refinement;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = false;
+                routing.Reason = "Alternative relative-price option from current context";
+                return routing;
+            }
+            if (hasRecommendationContext &&
+     !LooksLikeAlternativeRecommendationRequest(text) &&
+     LooksLikeRankingFromCurrentRecommendationList(text))
+            {
+                effectiveIntent.IntentType = "followup";
+                effectiveIntent.RouteFlow = ChatFlowType.RecommendationFollowUp;
+                effectiveIntent.IsFollowUp = true;
+                effectiveIntent.FollowUpType = "rank_current_list";
+                effectiveIntent.IsProductRankingQuery = true;
+                effectiveIntent.ProductRankingType = ResolveRankingType(text);
+
+                effectiveIntent.IsDirectCompare = false;
+                effectiveIntent.IsDirectProductLookup = false;
+                effectiveIntent.IsProductSearch = false;
+                effectiveIntent.IsOpenRecommendation = false;
+                effectiveIntent.LookupField = null;
+                effectiveIntent.LookupTargetType = null;
+
+                routing.FlowType = ChatFlowType.RecommendationFollowUp;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = false;
+                routing.Reason = "Rank product from current recommendation list";
+
+                return routing;
+            }
+            if (LooksLikeSpecificProductConsultRequest(text, effectiveIntent))
+            {
+                effectiveIntent.IntentType = "product_lookup";
+                effectiveIntent.RouteFlow = ChatFlowType.ProductLookup;
+                effectiveIntent.IsDirectProductLookup = true;
+                effectiveIntent.IsOpenRecommendation = false;
+                effectiveIntent.IsProductSearch = false;
+                effectiveIntent.IsFollowUp = false;
+                effectiveIntent.LookupField = "detail";
+                effectiveIntent.LookupTargetType = "product";
+
+                routing.FlowType = ChatFlowType.ProductLookup;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = false;
+                routing.Reason = "Specific product consult request";
+                return routing;
+            }
             if (LooksLikeSemanticRecommendationRequest(text, effectiveIntent))
             {
                 effectiveIntent.IntentType = "recommend";
@@ -180,6 +258,58 @@ namespace Chatbot.API.Services.Conversation
                 routing.ShouldUseAiFallback = false;
                 routing.ShouldUseRag = false;
                 routing.Reason = "Explicit product lookup overrides recommendation context";
+                return routing;
+            }
+            bool hasCandidateProducts =
+     conversationProfile?.CurrentRecommendedProducts?.Count >= 2
+     || conversationProfile?.LastRecommendedProducts?.Count >= 2
+     || conversationProfile?.BaseRecommendedProducts?.Count >= 2
+     || conversationProfile?.LastMentionedProducts?.Count >= 2;
+            bool isWhichVehicleCompareQuestion =
+                ContainsAny(text,
+                    "xe nao",
+                    "mau nao",
+                    "con nao",
+                    "cai nao");
+
+            bool asksRelativeComparison =
+                (
+                    effectiveIntent.ComparisonFeature != null
+                    || ContainsAny(text,
+                        "xe nao dep hon",
+                        "mau nao dep hon",
+                        "con nao dep hon",
+                        "cai nao dep hon",
+                        "dep hon",
+                        "manh hon",
+                        "tot hon",
+                        "on hon",
+                        "de di hon",
+                        "tiet kiem xang hon",
+                        "it hao xang hon")
+                    || (isWhichVehicleCompareQuestion && text.Contains("tiet kiem hon"))
+                )
+                && !LooksLikeAlternativeRecommendationRequest(text);
+
+            bool shouldEscalateToCompare =
+     hasCandidateProducts
+     && asksRelativeComparison
+     && !LooksLikeAlternativeRecommendationRequest(text);
+
+            if (shouldEscalateToCompare)
+            {
+                effectiveIntent.IntentType = "compare";
+                effectiveIntent.RouteFlow = ChatFlowType.Compare;
+                effectiveIntent.IsDirectCompare = true;
+                effectiveIntent.IsFollowUp = true;
+                effectiveIntent.FollowUpType = "compare_feature";
+
+                routing.FlowType = ChatFlowType.Compare;
+                routing.ShouldUseDeterministicFlow = true;
+                routing.ShouldUseAiFallback = false;
+                routing.ShouldUseRag = false;
+                routing.Reason = "Escalated soft preference into compare flow";
+
                 return routing;
             }
             if (ShouldForceSoftRecommendationRefinement(
@@ -412,7 +542,8 @@ namespace Chatbot.API.Services.Conversation
                 return routing;
             }
             if (hasCompareContext &&
-    string.Equals(effectiveIntent.FollowUpType, "compare_feature", StringComparison.OrdinalIgnoreCase))
+      string.Equals(effectiveIntent.FollowUpType, "compare_feature", StringComparison.OrdinalIgnoreCase) &&
+      !LooksLikeAlternativeRecommendationRequest(text))
             {
                 routing.FlowType = ChatFlowType.Compare;
                 routing.ShouldUseDeterministicFlow = true;
@@ -678,8 +809,6 @@ namespace Chatbot.API.Services.Conversation
             if (!IsExplicitCompareRequest(text, effectiveIntent) &&
     HasExclusionConstraint(effectiveIntent))
             {
-                // Nếu đang có ngữ cảnh tư vấn, câu kiểu "không thích Yamaha"
-                // phải là refinement, không được coi là recommendation mới.
                 if (hasRecommendationContext || effectiveIntent.IsFollowUp)
                 {
                     MarkAsRefinementExclude(effectiveIntent);
@@ -736,7 +865,6 @@ namespace Chatbot.API.Services.Conversation
                 routing.Reason = "Forced by ChangeProduct action";
                 return routing;
             }
-            // 2) ContextDecision là quyết định hội thoại chính
             switch (contextDecision)
             {
                 case RecommendationContextDecision.New:
@@ -919,7 +1047,12 @@ namespace Chatbot.API.Services.Conversation
 
             if (hasCompareContext)
                 return false;
-
+            if (LooksLikeRankingFromCurrentRecommendationList(message) ||
+     string.Equals(intent.FollowUpType, "rank_current_list", StringComparison.OrdinalIgnoreCase) ||
+     intent.IsProductRankingQuery)
+            {
+                return false;
+            }
             if (HasStrongLookupContext(profile) &&
      string.Equals(profile?.ActiveFlow, ChatFlowType.ProductLookup, StringComparison.OrdinalIgnoreCase))
             {
@@ -937,7 +1070,8 @@ namespace Chatbot.API.Services.Conversation
 
             if (HasAnyNamedProducts(intent, minimumCount: 2))
                 return false;
-
+            if (LooksLikeRankingFromCurrentRecommendationList(message))
+                return false;
             return LooksLikeSoftPreferenceRefinement(message);
         }
         private static bool HasCompareContext(CustomerPreferenceProfile? profile)
@@ -1198,14 +1332,11 @@ namespace Chatbot.API.Services.Conversation
                 return true;
             }
 
-            // Các trường hợp khác: giữ nguyên logic
             if (ShouldForceRecommendationFromIntent(effectiveIntent) ||
                 ShouldForceDirectProductLookup(effectiveIntent))
             {
                 return false;
             }
-
-            // Nếu là product_search intent nhưng có compare reference, vẫn cho phép
             if (ShouldForceSearchFromIntent(effectiveIntent) && !(looksLikeCompare && hasListRef))
             {
                 return false;
@@ -1230,7 +1361,6 @@ namespace Chatbot.API.Services.Conversation
                    text.Contains("thu tu") ||
                    text.Contains("cuối") ||
                    text.Contains("cuoi") ||
-                   // Thêm các reference patterns cho "xe trên", "xe đó", "tất cả xe trên"
                    text.Contains("xe trên") ||
                    text.Contains("xe tren") ||
                    text.Contains("xe đó") ||
@@ -1286,6 +1416,10 @@ namespace Chatbot.API.Services.Conversation
                    text.Contains("xe đó") ||
                    text.Contains("xe do") ||
                    text.Contains("xe thu 2") ||
+                   text.Contains("xe cuoi") ||
+                   text.Contains("xe cuoi cung") ||
+                    text.Contains("xe cuối") ||
+                   text.Contains("xe cuối cùng") ||
 text.Contains("mau thu 2") ||
 text.Contains("con thu 2") ||
 text.Contains("xe thu hai") ||
@@ -1334,6 +1468,22 @@ text.Contains("thu hai") ||
             text = NormalizeText(text);
             if (string.IsNullOrWhiteSpace(text))
                 return false;
+
+            bool hasOneMentionedProduct =
+    intent?.MentionedProducts?.Count(x => !string.IsNullOrWhiteSpace(x)) == 1;
+
+            bool hasProductConsultCue =
+                ContainsAny(text,
+                    "tu van",
+                    "goi y",
+                    "nen mua",
+                    "co nen mua",
+                    "phu hop",
+                    "danh gia",
+                    "review");
+
+            if (hasOneMentionedProduct && hasProductConsultCue)
+                return true;
 
             if (intent?.MentionedProducts?.Any(x => !string.IsNullOrWhiteSpace(x)) == true)
                 return false;
@@ -1439,6 +1589,8 @@ text.Contains("thu hai") ||
             string message)
         {
             if (!hasRecommendationContext)
+                return false;
+            if (LooksLikeRankingFromCurrentRecommendationList(message))
                 return false;
             if (LooksLikeExplicitFreshRecommendationRequest(message, effectiveIntent))
                 return false;
@@ -1580,24 +1732,56 @@ text.Contains("thu hai") ||
             var text = NormalizeText(message);
 
             bool asksOtherOption =
-                text.Contains("con xe nao") ||
-                text.Contains("xe nao khac") ||
-                text.Contains("mau nao khac") ||
-                text.Contains("con nao khac") ||
-                text.Contains("xe khac") ||
-                text.Contains("mau khac") ||
-                text.Contains("con khac") ||
-                text.Contains("lua chon khac") ||
-                (text.Contains("con") && text.Contains("xe nao"));
+                ContainsAny(text,
+                    "con xe nao",
+                    "co xe nao",
+                    "con mau nao",
+                    "co mau nao",
+                    "xe nao khac",
+                    "mau nao khac",
+                    "con nao khac",
+                    "xe khac",
+                    "mau khac",
+                    "con khac",
+                    "lua chon khac",
+                    "phuong an khac")
+                ||
+                (
+                    text.Contains("con") &&
+                    (text.Contains("xe nao") || text.Contains("mau nao"))
+                );
 
             bool asksCheaper =
-                text.Contains("re hon") ||
-                text.Contains("mem hon") ||
-                text.Contains("gia thap hon") ||
-                text.Contains("thap hon") ||
-                text.Contains("it tien hon");
+                ContainsAny(text,
+                    "re hon",
+                    "mem hon",
+                    "gia mem hon",
+                    "gia thap hon",
+                    "thap hon",
+                    "it tien hon",
+                    "tiet kiem hon",
+                    "kinh te hon")
+                ||
+                Regex.IsMatch(text, @"r.\s*hon", RegexOptions.IgnoreCase);
 
-            return asksOtherOption && asksCheaper;
+            bool asksMoreExpensive =
+                ContainsAny(text,
+                    "dat hon",
+                    "cao hon",
+                    "gia cao hon",
+                    "nhinh hon",
+                    "nhich hon",
+                    "xịn hon",
+                    "xin hon",
+                    "cao cap hon",
+                    "nang cap hon",
+                    "tot hon chut",
+                    "len doi hon")
+                ||
+                Regex.IsMatch(text, @"d.\s*hon", RegexOptions.IgnoreCase) ||
+                Regex.IsMatch(text, @"c.\s*hon", RegexOptions.IgnoreCase);
+
+            return asksOtherOption && (asksCheaper || asksMoreExpensive);
         }
         private static bool LooksLikeExplicitCompareQuestion(string message, ParsedIntent intent)
         {
@@ -1704,7 +1888,12 @@ text.Contains("phu hop cho nam") ||
             if (string.IsNullOrWhiteSpace(text))
                 return false;
 
-            if (!text.Contains("so sanh"))
+            bool hasCompareSignal =
+     text.Contains("so sanh") ||
+     text.Contains("so voi") ||
+     text.Contains("doi chieu");
+
+            if (!hasCompareSignal)
                 return false;
 
             return
@@ -1714,7 +1903,10 @@ text.Contains("phu hop cho nam") ||
                 text.Contains("hai mau dau") ||
                 text.Contains("2 con dau") ||
                 text.Contains("hai con dau") ||
-
+                text.Contains("xe dau voi xe cuoi") ||
+text.Contains("xe dau va xe cuoi") ||
+text.Contains("mau dau voi mau cuoi") ||
+text.Contains("con dau voi con cuoi") ||
                 text.Contains("xe thu") ||
                 text.Contains("mau thu") ||
                 text.Contains("con thu") ||
@@ -2167,13 +2359,11 @@ text.Contains("khi mua xe") ||
                     AddIfValid(mid + 1);
             }
 
-            // Handle "xe dau" / "xe dau tien" - first item
             if (ContainsAny(text, "xe dau", "xe dau tien", "mau dau tien", "con dau tien", "dau tien"))
             {
                 AddIfValid(0);
             }
 
-            // Handle "xe thứ n" / "xe số n" patterns with numbers
             var matches = Regex.Matches(
                 text,
                 @"(?:xe|mau|con)?\s*(?:thu|so)\s*(\d+)",
@@ -2185,7 +2375,6 @@ text.Contains("khi mua xe") ||
                 AddIfValid(index);
             }
 
-            // Handle word-based numbers: "xe thứ năm", "xe thứ ba"
             var wordIndexes = new Dictionary<string, int>
             {
                 ["mot"] = 1,
@@ -2218,6 +2407,8 @@ text.Contains("khi mua xe") ||
             }
         }        private static bool LooksLikeCompareFeatureWithinRecommendation(string message, ParsedIntent intent)
         {
+            if (LooksLikeAlternativeRecommendationRequest(message))
+                return false;
             var text = NormalizeText(message);
 
             bool asksWhich =
@@ -2318,7 +2509,23 @@ text.Contains("khi mua xe") ||
                 "de chong chan hon",
                 "cao cap hon",
                 "xin hon",
-                "ngau hon");
+                "ngau hon",
+                "uu tien re",
+"muon re",
+"re",
+"gia re",
+"gia mem",
+"mem tien",
+"tiet kiem chi phi",
+"kinh te hon",
+"cao hon chut",
+"cao hon mot chut",
+"gia cao hon",
+"nhich len",
+"nang len",
+"tam cao hon",
+"giu tieu chi cu",
+"van giu tieu chi cu");
         }
         private static bool LooksLikeCompareWithOneExplicitProduct(
     string message,
@@ -2411,5 +2618,131 @@ text.Contains("khi mua xe") ||
                    text.Contains("xe nao on nhat") ||
                    text.Contains("mau nao tot nhat");
         }
+        private static bool LooksLikeSpecificProductConsultRequest(string message, ParsedIntent intent)
+        {
+            var text = NormalizeText(message);
+
+            if (intent?.MentionedProducts == null)
+                return false;
+
+            bool hasExactlyOneProduct =
+                intent.MentionedProducts.Count(x => !string.IsNullOrWhiteSpace(x)) == 1;
+
+            if (!hasExactlyOneProduct)
+                return false;
+
+            bool hasConsultCue =
+                ContainsAny(text,
+                    "tu van",
+                    "goi y ve",
+                    "danh gia",
+                    "review",
+                    "co nen mua",
+                    "nen mua",
+                    "xe nay the nao",
+                    "mau nay the nao");
+
+            bool asksAlternative =
+                ContainsAny(text,
+                    "mau khac",
+                    "xe khac",
+                    "con khac",
+                    "hang khac",
+                    "tu van khac",
+                    "goi y mau khac");
+
+            return hasConsultCue && !asksAlternative;
+        }
+        private static bool LooksLikeRankingFromCurrentRecommendationList(string message)
+        {
+            if (LooksLikeAlternativeRecommendationRequest(message))
+                return false;
+            var text = NormalizeText(message);
+
+            return
+                text.Contains("re nhat") ||
+                text.Contains("re hon") ||
+                text.Contains("xe nao re") ||
+                text.Contains("mau nao re") ||
+                text.Contains("chon xe re") ||
+
+                text.Contains("de di nhat") ||
+                text.Contains("de chong chan nhat") ||
+                text.Contains("de kiem soat nhat") ||
+                text.Contains("xe nao de di") ||
+                text.Contains("mau nao de di") ||
+
+                text.Contains("tiet kiem xang nhat") ||
+                text.Contains("hao xang it nhat") ||
+                text.Contains("it hao xang nhat") ||
+                text.Contains("xe nao tiet kiem xang") ||
+                text.Contains("mau nao tiet kiem xang") ||
+
+                text.Contains("may khoe nhat") ||
+                text.Contains("dong co khoe nhat") ||
+                text.Contains("xe nao khoe") ||
+
+                text.Contains("phu hop nhat") ||
+                text.Contains("hop nhat") ||
+                text.Contains("chon mau phu hop") ||
+                text.Contains("chon xe phu hop")||
+                text.Contains("xe nao may khoe") ||
+
+text.Contains("mau nao may khoe") ||
+text.Contains("con nao may khoe") ||
+text.Contains("xe nao dong co khoe") ||
+text.Contains("may khoe nhat") ||
+text.Contains("dong co khoe nhat") ||
+text.Contains("manh nhat") ||
+text.Contains("boc nhat");
+        }
+        private static bool LooksLikePricePreference(string message)
+        {
+            var text = NormalizeText(message);
+
+            return ContainsAny(text,
+                "re hon",
+                "mem hon",
+                "gia mem hon",
+                "gia thap hon",
+                "thap hon",
+                "it tien hon",
+                "tiet kiem hon",
+                "kinh te hon",
+                "dat hon",
+                "cao hon",
+                "gia cao hon",
+                "nhich hon",
+                "nhinh hon",
+                "cao cap hon",
+                "nang cap hon");
+        }
+        private static string ResolveRankingType(string message)
+        {
+            var text = NormalizeText(message);
+
+            if (text.Contains("re"))
+                return "cheapest";
+
+            if (text.Contains("tiet kiem xang") ||
+                text.Contains("hao xang it") ||
+                text.Contains("it hao xang"))
+                return "fuel_saving";
+
+            if (text.Contains("de di") ||
+                text.Contains("de chong chan") ||
+                text.Contains("de kiem soat"))
+                return "easy_control";
+
+            if (text.Contains("may khoe") ||
+     text.Contains("dong co khoe") ||
+     text.Contains("khoe nhat") ||
+     text.Contains("manh nhat") ||
+     text.Contains("boc nhat"))
+                return "engine_strength";
+
+            return "best_fit";
+        }
+
     }
     }

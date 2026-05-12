@@ -162,7 +162,23 @@ namespace Chatbot.API.Services
                 result.HasDeterministicProductIntent = true;
                 return result;
             }
+            if (LooksLikeOrdinalCompareIntent(text))
+            {
+                result.IntentType = "compare";
+                result.RouteFlow = ChatFlowType.Compare;
+                result.IsDirectCompare = true;
+                result.IsFollowUp = true;
+                result.FollowUpType = "compare";
+                result.HasDeterministicProductIntent = true;
 
+                result.IsProductSearch = false;
+                result.IsDirectProductLookup = false;
+                result.IsOpenRecommendation = false;
+                result.LookupField = null;
+                result.LookupTargetType = null;
+
+                return result;
+            }
             ParsePolicyServiceSignals(text, result);
             if (TryBuildSimpleRefinementIntent(text, result))
             {
@@ -634,7 +650,27 @@ namespace Chatbot.API.Services
                 "rong hon",
                 "thap hon");
 
-            if (hasRecommendationCue || hasCompareCue)
+            if (hasCompareCue)
+                return;
+
+            if (hasRecommendationCue && hasMentionedProduct)
+            {
+                result.IsDirectProductLookup = true;
+                result.LookupTargetType = "product";
+                result.LookupField = "detail";
+                result.IntentType = "product_lookup";
+                result.RouteFlow = ChatFlowType.ProductLookup;
+                result.IsFollowUp = false;
+                result.FollowUpType = null;
+                result.HasDeterministicProductIntent = true;
+                result.IsOpenRecommendation = false;
+                result.IsProductSearch = false;
+                result.IsOutOfScope = false;
+                result.IsNoise = false;
+                return;
+            }
+
+            if (hasRecommendationCue)
                 return;
 
             bool asksCc = Regex.IsMatch(text, @"\bcc\b", RegexOptions.IgnoreCase)
@@ -1155,7 +1191,37 @@ namespace Chatbot.API.Services
         {
             if (string.IsNullOrWhiteSpace(text))
                 return;
-
+            if (result.MentionedProducts != null &&
+    result.MentionedProducts.Any() &&
+    ContainsAny(text,
+        "thong tin",
+        "thông tin",
+        "chi tiet",
+        "chi tiết",
+        "cho xem",
+        "xem",
+        "mo ta",
+        "mô tả",
+        "review",
+        "danh gia",
+        "đánh giá",
+        "tu van",
+        "tư vấn",
+        "gioi thieu",
+        "giới thiệu"))
+            {
+                result.IntentType = "product_lookup";
+                result.RouteFlow = ChatFlowType.ProductLookup;
+                result.IsDirectProductLookup = true;
+                result.LookupTargetType = "product";
+                result.LookupField = "detail";
+                result.IsProductSearch = false;
+                result.IsOpenRecommendation = false;
+                result.IsFollowUp = false;
+                result.FollowUpType = null;
+                result.HasDeterministicProductIntent = true;
+                return;
+            }
             var slot = InferPolicySlot(text);
             var hasKnowledgeQuestion =
      !string.IsNullOrWhiteSpace(slot) ||
@@ -2079,10 +2145,13 @@ namespace Chatbot.API.Services
                 "linh hoat");
 
             result.WantsFuelSaving = ContainsAny(text,
-                "tiet kiem xang",
-                "it ton xang",
-                "hao xang thap",
-                "ben xang");
+    "tiet kiem xang",
+    "it ton xang",
+    "it hao xang",
+    "an xang it",
+    "do hao xang",
+    "hao xang thap",
+    "ben xang");
 
             result.WantsLargeStorage = ContainsAny(text,
                 "cop rong",
@@ -2286,9 +2355,16 @@ namespace Chatbot.API.Services
                 return;
             }
 
-            if (ContainsAny(text, "tiet kiem xang", "it ton xang"))
+            if (ContainsAny(text,
+    "tiet kiem xang",
+    "it ton xang",
+    "it hao xang",
+    "an xang it",
+    "do hao xang") ||
+    LooksLikeFuelSavingCompare(text))
             {
                 result.ComparisonFeature = "fuel_saving";
+                result.WantsFuelSaving = true;
                 return;
             }
 
@@ -2337,7 +2413,17 @@ namespace Chatbot.API.Services
                        @"^\d+([.,]\d+)?\s*(trieu|tr|cu|chai)\b",
                        RegexOptions.IgnoreCase);
         }
+        private static bool LooksLikeFuelSavingCompare(string text)
+        {
+            text = Normalize(text);
 
+            return ContainsAny(text,
+                "xe nao tiet kiem hon",
+                "mau nao tiet kiem hon",
+                "con nao tiet kiem hon",
+                "cai nao tiet kiem hon",
+                "tiet kiem hon");
+        }
         private static bool HasExplicitFemaleSignal(string text)
         {
             if (string.IsNullOrWhiteSpace(text))
@@ -3193,7 +3279,26 @@ text.Contains("piaggio");
      "phan khoi",
      "dung tich");
 
-            if (hasRecommendationCue || hasCompareCue)
+            if (hasCompareCue)
+            {
+                result.IsDirectProductLookup = false;
+                result.LookupField = null;
+                result.LookupTargetType = null;
+                return;
+            }
+
+            if (hasRecommendationCue && result.MentionedProducts.Count == 1)
+            {
+                result.IsDirectProductLookup = true;
+                result.LookupField = "detail";
+                result.LookupTargetType = "product";
+                result.IntentType = "product_lookup";
+                result.RouteFlow = ChatFlowType.ProductLookup;
+                result.HasDeterministicProductIntent = true;
+                return;
+            }
+
+            if (hasRecommendationCue)
             {
                 result.IsDirectProductLookup = false;
                 result.LookupField = null;
@@ -3520,7 +3625,13 @@ text.Contains("piaggio");
                 result.ComparisonFeature = "storage";
                 result.WantsLargeStorage = true;
             }
-            else if (ContainsAny(text, "tiet kiem xang", "it hao xang", "it ton xang"))
+            else if (ContainsAny(text,
+     "tiet kiem xang",
+     "it hao xang",
+     "it ton xang",
+     "an xang it",
+     "do hao xang",
+     "tiet kiem hon"))
             {
                 result.ComparisonFeature = "fuel_saving";
                 result.WantsFuelSaving = true;
@@ -3558,6 +3669,34 @@ text.Contains("piaggio");
                 "cac hang xe",
                 "nhung hang xe",
                 "hang xe nao");
+        }
+        private static bool LooksLikeOrdinalCompareIntent(string text)
+        {
+            text = Normalize(text);
+
+            bool hasCompareSignal =
+                text.Contains("so sanh") ||
+                text.Contains("so voi") ||
+                text.Contains("hon") ||
+                text.Contains("khac nhau");
+
+            bool hasOrdinalSignal =
+                text.Contains("xe dau") ||
+                text.Contains("mau dau") ||
+                text.Contains("con dau") ||
+                text.Contains("dau tien") ||
+                text.Contains("xe cuoi") ||
+                text.Contains("mau cuoi") ||
+                text.Contains("con cuoi") ||
+                text.Contains("cuoi cung") ||
+                text.Contains("xe thu") ||
+                text.Contains("mau thu") ||
+                text.Contains("con thu") ||
+                text.Contains("xe so") ||
+                text.Contains("mau so") ||
+                text.Contains("con so");
+
+            return hasCompareSignal && hasOrdinalSignal;
         }
     }
 }
